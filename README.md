@@ -2,6 +2,9 @@
 
 [![CI](https://github.com/riddlerrr-dev/PC-Monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/riddlerrr-dev/PC-Monitor/actions/workflows/ci.yml)
 
+**[Try the live demo](https://riddlerrr-dev.github.io/PC-Monitor/)**: it runs in your browser with made-up data, so
+there's nothing to install. Switch between the admin and parent views in the banner at the top.
+
 A small self-hosted website that watches a Windows PC, keeps a history of when it was on, and shuts it down outside the allowed hours.
 
 ## Why I built this
@@ -204,9 +207,12 @@ app/
   db.py          SQLite storage
   config.py      Settings read from the environment
   notify.py      Phone notifications via ntfy
-  static/        Web UI (plain JavaScript, no build step); tz.js holds the date handling
-tests/           Python tests with a fake PC and clock; tz.test.mjs for dates (Node)
-scripts/         seed_demo.py fills a throwaway database with two weeks of made-up history
+  static/        Web UI (plain JavaScript, no build step): app.js, plus tz.js (dates) and timeline.js
+                 (graph and event-log logic)
+demo/            demo-api.js: a pretend server that runs in the browser, for the GitHub Pages demo
+tests/           Python tests with a fake PC and clock; Node tests for dates and the graph; a browser
+                 check of the demo
+scripts/         seed_demo.py fills a throwaway database with made-up history; build_demo.py builds the demo
 data/            Created on first run: pcmonitor.db (history, settings, accounts), SSH key, secret key
 ```
 
@@ -262,8 +268,21 @@ uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run mypy                  # type check (strict)
 uv run pytest                # Python tests
-tests/run_tz_tests.sh        # date tests in five device time zones (needs Node)
+sh tests/run_tz_tests.sh     # date and graph tests in five device time zones (needs Node)
 ```
 
-GitHub Actions runs all of these on every push and pull request, and also builds the Docker image and checks
-it starts. Dependabot opens a pull request when a dependency or action has an update.
+**The live demo** is the real front end (`app/static`) with `demo/demo-api.js` loaded first. That script
+answers the page's `/api/` requests in the browser with made-up data, so GitHub Pages can host it without a
+server. To try it locally:
+
+```bash
+python scripts/build_demo.py              # writes _site/
+python -m http.server -d _site 8000       # open http://localhost:8000
+```
+
+A workflow publishes it to GitHub Pages whenever `main` changes. If you change the API, update `demo-api.js` to
+match: CI builds the demo and checks it in a real browser, and a test fails if its event labels drift from the
+server's.
+
+GitHub Actions runs all of these on every push and pull request, builds the Docker image and checks it starts,
+and checks the demo site works. Dependabot opens a pull request when a dependency or action has an update.
