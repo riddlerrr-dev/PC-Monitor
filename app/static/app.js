@@ -173,7 +173,7 @@ $("#shutdown-btn").addEventListener("click", () => {
   act(() => api("/api/shutdown", { method: "POST", body: { seconds: 60 } }), "Shutdown sent");
 });
 $("#message-btn").addEventListener("click", () => {
-  const m = prompt("Message to show on the PC (needs Windows Pro; Home doesn't support pop-up messages):");
+  const m = prompt("Message to show on the PC:");
   if (m) act(() => api("/api/message", { method: "POST", body: { message: m } }), "Message sent");
 });
 
