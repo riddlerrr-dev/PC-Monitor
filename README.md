@@ -174,7 +174,13 @@ The server checks the PC every 30 seconds (`POLL_SECONDS`).
 
 Scheduled shutdowns and warnings already sent are saved in the database, so restarting the container doesn't lose track of them. All times on the site are shown in the server's `TZ`, whatever time zone your phone is set to.
 
-Warnings use `shutdown /s /t <seconds> /c "<message>"`, which shows a Windows notification on both Home and Pro. **Send a message** uses `msg *`, which only exists on Pro and Education editions.
+Warnings use `shutdown /s /t <seconds> /c "<message>"`, which shows a Windows notification on every edition.
+
+**Send a message** uses `msg *` on Windows Pro and Education. Windows Home doesn't have `msg`, so there the site
+creates a scheduled task called "PC Monitor message" and starts it to show the pop-up. SSH commands run in a hidden
+background session, but a task assigned to the Users group runs on the screen of whoever is signed in. No setup is
+needed: the task is created (or re-created, if deleted) each time a message is sent. A full-screen game may hide the
+pop-up until it's minimised.
 
 ## Limits: if the PC's user is an administrator
 

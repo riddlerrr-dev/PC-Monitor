@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import logging
 import re
@@ -31,6 +32,57 @@ class PCClient(Protocol):
     def host_key_known(self) -> bool: ...
 
 
+MESSAGE_TASK = "PC Monitor message"
+USERS_GROUP_SID = "S-1-5-32-545"  # built-in Users group: the task runs for whoever is signed in
+
+# Runs in the signed-in user's session (started by the scheduled task) and shows the saved message.
+SHOW_MESSAGE_SCRIPT = """
+Add-Type -AssemblyName System.Windows.Forms
+$file = Join-Path $env:ProgramData 'PCMonitor\\message.txt'
+$text = [IO.File]::ReadAllText($file)
+$buttons = [System.Windows.Forms.MessageBoxButtons]::OK
+$icon = [System.Windows.Forms.MessageBoxIcon]::Information
+$default = [System.Windows.Forms.MessageBoxDefaultButton]::Button1
+$onTop = [System.Windows.Forms.MessageBoxOptions]::DefaultDesktopOnly
+[System.Windows.Forms.MessageBox]::Show($text, 'Message', $buttons, $icon, $default, $onTop) | Out-Null
+"""
+
+# Runs over SSH as the admin account: saves the message and the pop-up script, (re)creates the task,
+# and starts it. Re-registering every time means a deleted or edited task is simply put back.
+SEND_VIA_TASK_SCRIPT = """
+$dir = Join-Path $env:ProgramData 'PCMonitor'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{message_b64}'))
+[IO.File]::WriteAllText((Join-Path $dir 'message.txt'), $text)
+$popup = @'
+{show_script}
+'@
+$script = Join-Path $dir 'show-message.ps1'
+[IO.File]::WriteAllText($script, $popup)
+$arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`""
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
+$principal = New-ScheduledTaskPrincipal -GroupId '{group_sid}' -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+$task = @{{
+    TaskName = '{task}'
+    Action = $action
+    Principal = $principal
+    Settings = $settings
+    Description = 'Shows messages sent from PC Monitor'
+}}
+Register-ScheduledTask @task -Force | Out-Null
+Start-ScheduledTask -TaskName '{task}'
+"""
+MAX_COMMAND_LENGTH = 8191  # cmd.exe's limit on a command line
+
+
+def encoded_powershell(script: str) -> str:
+    """A powershell command line that carries the whole script as base64 (UTF-16LE, as PowerShell
+    expects), so nothing in it needs quoting for cmd.exe or PowerShell."""
+    return base64.b64encode(script.encode("utf-16-le")).decode()
+
+
 def clean_message(msg: str) -> str:
     """Keep a message safe inside cmd.exe double quotes."""
     return re.sub(r"[^A-Za-z0-9 .,:!?()'/-]", "", msg)[:200]
@@ -42,6 +94,7 @@ class WindowsPC:
     def __init__(self, config: Config) -> None:
         self.config = config
         self._arping = shutil.which("arping")
+        self._msg_missing = False  # set once we learn msg.exe isn't installed (Windows Home)
 
     # ---------- reachability ----------
 
@@ -169,5 +222,31 @@ class WindowsPC:
         return self.run("shutdown /a", f'shutdown /s /f /t {seconds} /c "{clean_message(message)}"')
 
     def send_message(self, message: str) -> Result:
-        """Pop-up message without shutting down (msg.exe exists on Windows Pro/Edu, not Home)."""
-        return self.run(f'msg * /TIME:120 "{clean_message(message)}"')
+        """Show a pop-up message on the PC without shutting down.
+
+        Uses msg.exe where it exists (Windows Pro and Education). Windows Home doesn't have it, so
+        there the message is shown by a scheduled task instead: SSH commands run in a hidden
+        session, but a task assigned to the Users group runs on the signed-in user's screen.
+        """
+        if not self._msg_missing:
+            ok, out = self.run(f'msg * /TIME:120 "{clean_message(message)}"')
+            if ok:
+                return ok, out
+            if "not recognized" not in out:
+                return ok, out  # msg exists but failed (e.g. SSH down): no point trying the task
+            self._msg_missing = True  # Windows Home: go straight to the task from now on
+        return self.send_message_via_task(message)
+
+    def send_message_via_task(self, message: str) -> Result:
+        script = SEND_VIA_TASK_SCRIPT.format(
+            message_b64=base64.b64encode(message[:200].encode()).decode(),
+            show_script=SHOW_MESSAGE_SCRIPT.strip(),
+            group_sid=USERS_GROUP_SID,
+            task=MESSAGE_TASK,
+        )
+        if self.config.dry_run:
+            log.info("DRY RUN, would show message via scheduled task: %s", message)
+        command = f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded_powershell(script)}"
+        if len(command) > MAX_COMMAND_LENGTH:
+            return False, "Message too long to send"
+        return self.run(command)
