@@ -35,7 +35,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     },
 }
 
-# Event types (also used as annotation categories in the UI)
+# Event types and the labels shown for them in the UI
 EVENT_TYPES = {
     "power_on": "Turned on",
     "power_on_outside": "Turned on outside allowed time",
@@ -56,6 +56,31 @@ EVENT_TYPES = {
     "enforcement_on": "Enforcement resumed",
     "monitor_started": "Monitor started",
 }
+
+# What each event is about, which decides where it appears in the graph and who sees it.
+# "power" events aren't drawn as markers: the power chart already shows on and off.
+EVENT_CATEGORIES: dict[str, str] = {
+    "warning": "enforcement",
+    "shutdown_sent": "enforcement",
+    "power_on_outside": "enforcement",
+    "block_on": "changes",
+    "block_off": "changes",
+    "extension": "changes",
+    "schedule_changed": "changes",
+    "holiday_on": "changes",
+    "holiday_off": "changes",
+    "settings_changed": "changes",
+    "enforcement_on": "changes",
+    "enforcement_off": "changes",
+    "ssh_unreachable": "system",
+    "ssh_restored": "system",
+    "shutdown_failed": "system",
+    "monitor_started": "system",
+    "power_on": "power",
+    "power_off": "power",
+}
+# Technical events only admins see: whoever looks after the server, not the parents.
+SYSTEM_EVENTS = frozenset(t for t, c in EVENT_CATEGORIES.items() if c == "system")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -164,13 +189,23 @@ class Database:
         cur = self._write("INSERT INTO events(ts, type, message, user) VALUES(?,?,?,?)", (ts, type_, message, user))
         return {"id": cur.lastrowid, "ts": ts, "type": type_, "message": message, "user": user}
 
-    def events_between(self, start: int, end: int) -> list[Row]:
+    def events_between(self, start: int, end: int, exclude: frozenset[str] = frozenset()) -> list[Row]:
+        skip = ",".join("?" * len(exclude))
         return self._all(
-            "SELECT id, ts, type, message, user FROM events WHERE ts >= ? AND ts <= ? ORDER BY ts", (start, end)
+            "SELECT id, ts, type, message, user FROM events WHERE ts >= ? AND ts <= ?"
+            + (f" AND type NOT IN ({skip})" if exclude else "")
+            + " ORDER BY ts, id",
+            (start, end, *sorted(exclude)),
         )
 
-    def recent_events(self, limit: int = 100) -> list[Row]:
-        return self._all("SELECT id, ts, type, message, user FROM events ORDER BY ts DESC, id DESC LIMIT ?", (limit,))
+    def recent_events(self, limit: int = 100, exclude: frozenset[str] = frozenset()) -> list[Row]:
+        skip = ",".join("?" * len(exclude))
+        return self._all(
+            "SELECT id, ts, type, message, user FROM events"
+            + (f" WHERE type NOT IN ({skip})" if exclude else "")
+            + " ORDER BY ts DESC, id DESC LIMIT ?",
+            (*sorted(exclude), limit),
+        )
 
     # ---------- users ----------
 

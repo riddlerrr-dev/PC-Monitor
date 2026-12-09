@@ -62,3 +62,11 @@ test("graph labels for the repeated hour show it twice, at its real position", (
 test("dates from the server (YYYY-MM-DD) don't shift day", () => {
   assert.equal(T.fmtDate("2026-11-06", { day: "numeric", month: "short" }), "6 Nov");
 });
+
+test("a day's range is 23 or 25 hours long when the clocks change", () => {
+  const len = (iso) => { const [a, b] = T.dayRange(iso); return (b - a) / 36e5; };
+  assert.equal(len("2026-12-09"), 24);
+  assert.equal(len("2026-03-29"), 23);
+  assert.equal(len("2026-10-25"), 25);
+  assert.equal(iso(new Date(T.dayRange("2026-07-01")[0])), "2026-06-30T23:00:00Z");  // midnight BST
+});

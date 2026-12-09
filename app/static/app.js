@@ -8,18 +8,11 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 
 const DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
 
-// Event categories for the chart annotations (colour = category, never colour alone: labels + legend too)
-const CATEGORIES = [
-  { id: "alert", label: "Turned on outside hours / problems", color: "--ev-alert", types: ["power_on_outside", "ssh_unreachable", "shutdown_failed"] },
-  { id: "enforce", label: "Warnings & shutdowns", color: "--ev-enforce", types: ["warning", "shutdown_sent"] },
-  { id: "power", label: "Turned on / off", color: "--ev-power", types: ["power_on", "power_off", "monitor_started", "ssh_restored"] },
-  { id: "change", label: "Changes made here", color: "--ev-change", dash: true,
-    types: ["block_on", "block_off", "extension", "schedule_changed", "holiday_on", "holiday_off", "settings_changed", "enforcement_on", "enforcement_off"] },
-];
-const catOf = (type) => CATEGORIES.find((c) => c.types.includes(type)) || CATEGORIES[2];
-
-const state = { me: null, status: null, history: null, range: "24h", hidden: new Set(), labels: {}, settings: null };
-let timelineChart = null, dailyChart = null;
+const state = {
+  me: null, status: null, history: null, range: "24h", zoom: null, labels: {}, categories: {}, settings: null,
+  lanesOff: new Set(), selected: null, openGroups: new Set(),
+};
+let dailyChart = null;
 
 // ---------- API ----------
 async function api(path, opts = {}) {
@@ -184,202 +177,401 @@ $("#message-btn").addEventListener("click", () => {
   if (m) act(() => api("/api/message", { method: "POST", body: { message: m } }), "Message sent");
 });
 
-// ---------- history ----------
+// ---------- history: power graph, event strip, zoom ----------
+// The graph is SVG drawn here: a power chart (when the PC was on) and, under it, one row per kind
+// of event. Markers too close to tell apart merge into one with a count; zooming in splits them.
+const LANE_COLOR = { enforcement: "--ev-enforce", changes: "--ev-change", system: "--ev-alert" };
+const STATE_TEXT = { on: "On", on_no_ssh: "On, but SSH not answering", off: "Off", unknown: "No data (monitor offline)" };
+const G = { left: 96, right: 10, powerTop: 10, powerH: 58, laneTop: 92, laneH: 28, axisH: 22 };
+const MIN_ZOOM = 5 * 60;  // seconds
+const categoryOf = (type) => (state.categories && state.categories[type]) || "power";
+
+function lanesShown() {
+  return PCTL.LANES.filter((l) => (!l.adminOnly || state.me?.is_admin) && !state.lanesOff.has(l.id));
+}
+function loadLanePrefs() {
+  try { state.lanesOff = new Set(JSON.parse(localStorage.getItem("pcm.lanesOff") || "[]")); }
+  catch { state.lanesOff = new Set(); }
+}
+function saveLanePrefs() {
+  try { localStorage.setItem("pcm.lanesOff", JSON.stringify([...state.lanesOff])); } catch { /* private mode */ }
+}
+
 $$("#range button").forEach((b) => b.addEventListener("click", () => {
   state.range = b.dataset.range;
+  state.zoom = null;
   $$("#range button").forEach((x) => x.classList.toggle("active", x === b));
   refreshHistory();
 }));
+$("#zoom-reset").addEventListener("click", () => { state.zoom = null; refreshHistory(); });
 
 function renderFilters() {
-  $("#filters").innerHTML = CATEGORIES.map((c) =>
-    `<button class="filter" data-cat="${c.id}" aria-pressed="${!state.hidden.has(c.id)}"><i class="line" style="background:${css(c.color)}"></i>${esc(c.label)}</button>`).join("");
+  const lanes = PCTL.LANES.filter((l) => !l.adminOnly || state.me?.is_admin);
+  $("#filters").innerHTML = lanes.map((l) =>
+    `<button class="filter" data-lane="${l.id}" aria-pressed="${!state.lanesOff.has(l.id)}"><i style="background:${css(LANE_COLOR[l.id])}"></i>${esc(l.label)}${l.adminOnly ? ' <span class="muted">(admins)</span>' : ""}</button>`).join("");
   $$("#filters .filter").forEach((b) => b.addEventListener("click", () => {
-    const id = b.dataset.cat;
-    state.hidden.has(id) ? state.hidden.delete(id) : state.hidden.add(id);
+    const id = b.dataset.lane;
+    state.lanesOff.has(id) ? state.lanesOff.delete(id) : state.lanesOff.add(id);
+    saveLanePrefs();
     renderFilters();
     drawTimeline();
   }));
   $("#legend").innerHTML =
     `<span><i style="background:${css("--on")}"></i>PC on</span>` +
     `<span><i style="background:${css("--nossh")}"></i>On, but SSH not answering</span>` +
-    `<span><i style="background:repeating-linear-gradient(45deg,${css("--grid")} 0 2px,transparent 2px 5px);border:1px solid ${css("--border")}"></i>No data (monitor offline)</span>`;
+    `<span><i class="hatch-swatch"></i>No data (monitor offline)</span>` +
+    `<span><svg width="12" height="12" aria-hidden="true"><path d="M6 1 L11 6 L6 11 L1 6 Z" style="fill:${css("--ev-enforce")}"/></svg>Turned on out of hours</span>`;
 }
 
 async function refreshHistory() {
   try {
-    const h = await api("/api/history?range=" + state.range);
+    const q = state.zoom ? `start=${state.zoom.start}&end=${state.zoom.end}` : `range=${state.range}`;
+    const h = await api("/api/history?" + q);
     state.history = h;
     state.labels = h.event_labels;
+    state.categories = h.event_categories;
     renderTiles(h);
+    renderZoomBar();
     drawTimeline();
     drawDaily(h);
   } catch (e) { if (e.message !== "Signed out") console.error(e); }
   loadEvents();
 }
 
+function renderZoomBar() {
+  $("#zoom-bar").hidden = !state.zoom;
+  // While zoomed, none of the fixed ranges is what's shown
+  $$("#range button").forEach((x) => x.classList.toggle("active", !state.zoom && x.dataset.range === state.range));
+  if (!state.zoom) return;
+  const a = new Date(state.zoom.start * 1000), b = new Date(state.zoom.end * 1000);
+  const day = PCTZ.dayRange(PCTZ.dayKey(a));
+  if (+a === day[0] && +b === day[1]) {
+    $("#zoom-label").textContent = `Zoomed to ${fmt({ weekday: "short", day: "numeric", month: "short" }).format(a)}`;
+    return;
+  }
+  const sameDay = PCTZ.dayKey(a) === PCTZ.dayKey(b);
+  $("#zoom-label").textContent = `Zoomed to ${fmtWhen(a)} – ${sameDay ? fmtTime(b) : fmtWhen(b)}`;
+}
+
 function renderTiles(h) {
-  const rangeLabel = { "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days" }[state.range];
+  const rangeLabel = state.zoom ? "zoomed window"
+    : { "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days" }[state.range];
   const t = (k, v, s) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
   $("#tiles").innerHTML =
     t("Time on", hoursLabel(h.stats.on_hours), rangeLabel) +
     t("Turned on outside hours", h.stats.turned_on_outside, rangeLabel) +
     t("Shutdowns sent", h.stats.shutdowns, rangeLabel) +
-    t("SSH problems", h.stats.ssh_problems, h.stats.ssh_problems ? "check SSH on the PC" : rangeLabel);
+    ("ssh_problems" in h.stats
+      ? t("SSH problems", h.stats.ssh_problems, h.stats.ssh_problems ? "check SSH on the PC" : rangeLabel) : "");
 }
 
-function segmentData(segs) {
-  // Two series of rectangles: on (y=1) and on-without-SSH (y=1); off = 0; unknown = gap
-  const on = [], nossh = [];
-  for (const [a, b, st] of segs) {
-    const A = a * 1000, B = b * 1000;
-    const yOn = st === "on" ? 1 : st === "unknown" ? null : 0;
-    const yNo = st === "on_no_ssh" ? 1 : null;
-    on.push({ x: A, y: yOn }, { x: B, y: yOn });
-    nossh.push({ x: A, y: yNo }, { x: B, y: yNo });
-    if (yOn === null) on.push({ x: B, y: null });
-  }
-  return { on, nossh };
-}
+// Geometry of the current drawing, used by hover, tap and zoom
+let geo = null;
 
 function drawTimeline() {
-  const h = state.history;
+  const h = state.history, svg = $("#timeline");
   if (!h) return;
-  const { on, nossh } = segmentData(h.segments);
-  const visible = h.events.filter((e) => !state.hidden.has(catOf(e.type).id));
-  const annotations = {};
-  // Hatched bands where there's no data
-  h.segments.filter((s) => s[2] === "unknown").forEach((s, i) => {
-    annotations["u" + i] = { type: "box", xMin: s[0] * 1000, xMax: s[1] * 1000, yMin: 0, yMax: 1.25,
-      backgroundColor: hatch(), borderWidth: 0, drawTime: "beforeDatasetsDraw" };
-  });
-  visible.forEach((e, i) => {
-    const c = catOf(e.type);
-    const x = e.ts * 1000;
-    annotations["e" + i] = { type: "line", xMin: x, xMax: x, yMin: 0, yMax: 1.25,
-      borderColor: css(c.color), borderWidth: 2, borderDash: c.dash ? [4, 3] : undefined, drawTime: "afterDatasetsDraw" };
-    annotations["p" + i] = { type: "point", xValue: x, yValue: 1.25, radius: 4.5,
-      backgroundColor: css(c.color), borderColor: css("--surface"), borderWidth: 2, drawTime: "afterDatasetsDraw" };
-  });
+  const W = Math.max(280, svg.parentElement.clientWidth);
+  const lanes = lanesShown();
+  const narrow = W < 480;
+  const left = narrow ? 76 : G.left;
+  const H = G.laneTop + Math.max(lanes.length, 1) * G.laneH + G.axisH;
+  const t0 = h.start * 1000, t1 = h.end * 1000, X0 = left, X1 = W - G.right;
+  const xOf = (ms) => X0 + ((ms - t0) / (t1 - t0)) * (X1 - X0);
+  geo = { t0, t1, X0, X1, W, H, xOf, lanes, clusters: {} };
 
-  const grid = css("--grid"), muted = css("--muted");
-  const cfg = {
-    type: "line",
-    data: {
-      datasets: [
-        { label: "PC on", data: on, borderColor: css("--on"), backgroundColor: css("--on") + "33", fill: "origin", borderWidth: 2, pointRadius: 0, spanGaps: false, tension: 0 },
-        { label: "On, SSH not answering", data: nossh, borderColor: css("--nossh"), backgroundColor: css("--nossh") + "55", fill: "origin", borderWidth: 2, pointRadius: 0, spanGaps: false, tension: 0 },
-      ],
-    },
-    options: {
-      animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
-      interaction: { mode: "nearest", intersect: false },
-      layout: { padding: { top: 8, right: 8 } },
-      scales: {
-        // Real timestamps on the axis (so the repeated hour when clocks go back doesn't fold over);
-        // only the labels are written in the server's time zone
-        x: { type: "time", min: h.start * 1000, max: h.end * 1000, grid: { color: grid }, border: { display: false },
-             ticks: { color: muted, maxRotation: 0, autoSkipPadding: 18,
-                      callback: (v) => state.range === "24h" ? fmtTime(new Date(v))
-                                       : fmt({ weekday: "short", day: "numeric", month: "short" }).format(new Date(v)) },
-             time: { unit: state.range === "24h" ? "hour" : "day" } },
-        y: { min: 0, max: 1.3, grid: { display: false }, border: { display: false },
-             afterBuildTicks: (ax) => { ax.ticks = [{ value: 0 }, { value: 1 }]; },
-             ticks: { color: muted, callback: (v) => (v === 1 ? "On" : v === 0 ? "Off" : "") } },
-      },
-      plugins: { legend: { display: false }, tooltip: { enabled: false }, annotation: { annotations } },
-    },
-  };
-  if (timelineChart) { timelineChart.destroy(); }
-  timelineChart = new Chart($("#timeline"), cfg);
-}
-
-let _hatch;
-function hatch() {
-  if (_hatch) return _hatch;
-  const c = document.createElement("canvas");
-  c.width = c.height = 8;
-  const g = c.getContext("2d");
-  g.strokeStyle = css("--grid");
-  g.lineWidth = 2;
-  g.beginPath(); g.moveTo(0, 8); g.lineTo(8, 0); g.stroke();
-  _hatch = g.createPattern(c, "repeat");
-  return _hatch;
-}
-
-// Custom hover layer: status at the cursor + any events near it
-function stateAt(t) {
-  for (const [a, b, st] of state.history?.segments || []) if (t >= a && t < b) return st;
-  return "unknown";
-}
-const STATE_TEXT = { on: "On", on_no_ssh: "On, SSH not answering", off: "Off", unknown: "No data" };
-function onHover(evt) {
-  const chart = timelineChart, tip = $("#tip");
-  if (!chart || !state.history) return;
-  const rect = chart.canvas.getBoundingClientRect();
-  const px = (evt.touches ? evt.touches[0].clientX : evt.clientX) - rect.left;
-  const area = chart.chartArea;
-  if (px < area.left || px > area.right) { tip.hidden = true; return; }
-  const xs = chart.scales.x;
-  const t = xs.getValueForPixel(px) / 1000;
-  const near = state.history.events
-    .filter((e) => !state.hidden.has(catOf(e.type).id))
-    .map((e) => ({ e, d: Math.abs(xs.getPixelForValue(e.ts * 1000) - px) }))
-    .filter((o) => o.d <= 10)
-    .sort((a, b) => a.e.ts - b.e.ts)
-    .slice(0, 6);
-  const when = near.length ? new Date(near[0].e.ts * 1000) : new Date(t * 1000);
-  let html = `<div class="t">${esc(fmtWhen(when))} · ${esc(STATE_TEXT[stateAt(t)])}</div>`;
-  for (const { e } of near) {
-    html += `<div class="r"><i style="background:${css(catOf(e.type).color)}"></i><span><b>${esc(state.labels[e.type] || e.type)}</b> ${esc(fmtTime(new Date(e.ts * 1000)))}${e.message ? " · " + esc(e.message) : ""}${e.user ? " · " + esc(e.user) : ""}</span></div>`;
+  const p = [];
+  p.push(`<defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" style="stroke:${css("--grid")};stroke-width:2"/></pattern></defs>`);
+  const lastLaneY = G.laneTop + (Math.max(lanes.length, 1) - 1) * G.laneH;
+  // Grid and axis
+  for (const tk of PCTL.ticks(t0, t1, PCTZ, Math.max(3, Math.floor((X1 - X0) / 90))).ticks) {
+    const x = xOf(tk.t);
+    p.push(`<line x1="${x}" x2="${x}" y1="${G.powerTop}" y2="${lastLaneY + 10}" style="stroke:${css("--grid")};stroke-width:1"/>`);
+    p.push(`<text x="${x}" y="${H - 6}" text-anchor="middle" class="ax">${esc(tk.label)}</text>`);
   }
-  tip.innerHTML = html;
-  tip.hidden = false;
-  const w = tip.offsetWidth;
-  const left = px + 12 + w > rect.width ? px - 12 - w : px + 12;
-  tip.style.left = Math.max(0, left) + "px";
-  tip.style.top = "6px";
-}
-const tl = $("#timeline");
-tl.addEventListener("mousemove", onHover);
-tl.addEventListener("touchstart", onHover, { passive: true });
-tl.addEventListener("touchmove", onHover, { passive: true });
-tl.addEventListener("mouseleave", () => ($("#tip").hidden = true));
+  const base = G.powerTop + G.powerH;
+  p.push(`<text x="0" y="${G.powerTop + G.powerH / 2 + 4}" class="lane-label">Power</text>`);
+  p.push(`<line x1="${X0}" x2="${X1}" y1="${base}" y2="${base}" style="stroke:${css("--border")};stroke-width:1"/>`);
+  // Power: on (blue), on without SSH (amber), no data (hatched). A brief power-on is drawn at least
+  // 3 px wide so it never vanishes when zoomed out.
+  for (const [a, b, st] of h.segments) {
+    if (st === "off") continue;
+    const xa = xOf(a * 1000), w = Math.max(xOf(b * 1000) - xa, st === "unknown" ? 0 : 3);
+    if (st === "unknown") {
+      p.push(`<rect x="${xa}" y="${G.powerTop}" width="${w}" height="${G.powerH}" fill="url(#hatch)"/>`);
+      continue;
+    }
+    const c = css(st === "on" ? "--on" : "--nossh");
+    p.push(`<rect x="${xa}" y="${G.powerTop + 6}" width="${w}" height="${G.powerH - 6}" style="fill:${c};fill-opacity:${st === "on" ? 0.28 : 0.55}"/>`);
+    p.push(`<rect x="${xa}" y="${G.powerTop + 5}" width="${w}" height="2" style="fill:${c}"/>`);
+  }
+  // Event rows
+  if (!lanes.length) p.push(`<text x="${X0}" y="${G.laneTop + 4}" class="ax">All event rows are hidden</text>`);
+  lanes.forEach((lane, i) => {
+    const y = G.laneTop + i * G.laneH, color = css(LANE_COLOR[lane.id]);
+    p.push(`<text x="0" y="${y + 4}" class="lane-label">${esc(lane.label)}</text>`);
+    p.push(`<line x1="${X0}" x2="${X1}" y1="${y}" y2="${y}" style="stroke:${css("--border")};stroke-width:1"/>`);
+    const evs = h.events.filter((e) => categoryOf(e.type) === lane.id);
+    const clusters = PCTL.cluster(evs, xOf);
+    geo.clusters[lane.id] = clusters;
+    clusters.forEach((c, j) => {
+      const n = c.items.length, k = `${lane.id}:${j}`;
+      const sel = state.selected === k ? " sel" : "";
+      const name = n > 1 ? PCTL.summarise(c.items, state.labels, lane.label).title : state.labels[c.items[0].type];
+      p.push(`<g class="mk${sel}" data-k="${k}" tabindex="0" role="button" aria-label="${esc(name)} at ${esc(fmtTime(new Date(c.items[0].ts * 1000)))}">`);
+      p.push(`<rect x="${c.x0 - 14}" y="${y - 13}" width="${c.x1 - c.x0 + 28}" height="26" fill="transparent"/>`);  // generous hit area
+      if (n > 1) {
+        p.push(`<rect x="${c.x0 - 10}" y="${y - 9}" width="${c.x1 - c.x0 + 20}" height="18" rx="9" style="fill:${color};fill-opacity:0.18"/>`);
+        p.push(`<circle class="dot" cx="${c.x0}" cy="${y}" r="8.5" style="fill:${color}"/>`);
+        p.push(`<text x="${c.x0}" y="${y + 3.8}" text-anchor="middle" class="count">${n > 99 ? "99+" : n}</text>`);
+      } else if (c.items[0].type === "power_on_outside") {
+        p.push(`<path class="dot" d="M${c.x0} ${y - 6.5} L${c.x0 + 6.5} ${y} L${c.x0} ${y + 6.5} L${c.x0 - 6.5} ${y} Z" style="fill:${color}"/>`);
+      } else {
+        p.push(`<circle class="dot" cx="${c.x0}" cy="${y}" r="5.5" style="fill:${color}"/>`);
+      }
+      p.push(`</g>`);
+    });
+  });
+  // Hover line and drag-to-zoom selection (moved by the pointer handlers)
+  p.push(`<line id="hover-line" x1="0" x2="0" y1="${G.powerTop}" y2="${lastLaneY + 10}" visibility="hidden" style="stroke:${css("--text-2")};stroke-width:1;stroke-dasharray:3 3"/>`);
+  p.push(`<rect id="zoom-sel" x="0" y="${G.powerTop}" width="0" height="${lastLaneY + 10 - G.powerTop}" visibility="hidden" style="fill:${css("--accent")};fill-opacity:0.12;stroke:${css("--accent")};stroke-width:1"/>`);
 
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("width", W);
+  svg.setAttribute("height", H);
+  svg.innerHTML = p.join("");
+  $$(".mk", svg).forEach((m) => {
+    m.addEventListener("focus", () => selectCluster(m.dataset.k));
+    m.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectCluster(m.dataset.k); } });
+  });
+  if (!state.selected) showPanelHint();
+}
+
+// ---------- details panel ----------
+function showPanelHint() {
+  $("#detail").innerHTML = `<span class="muted">Hover over or tap the graph for details.</span>`;
+}
+
+function selectCluster(k) {
+  if (!geo) return;
+  const [laneId, j] = k.split(":");
+  const c = geo.clusters[laneId]?.[+j];
+  if (!c) return;
+  state.selected = k;
+  $$("#timeline .mk").forEach((m) => m.classList.toggle("sel", m.dataset.k === k));
+  const lane = PCTL.LANES.find((l) => l.id === laneId), items = c.items, n = items.length;
+  const when = (e) => fmtTime(new Date(e.ts * 1000));
+  const sw = `<i class="sw" style="background:${css(LANE_COLOR[laneId])}"></i>`;
+  let html;
+  if (n === 1) {
+    const e = items[0];
+    html = `<div class="d-head">${sw}<b>${esc(state.labels[e.type] || e.type)}</b><span class="muted"> · ${esc(fmtWhen(new Date(e.ts * 1000)))}</span></div>` +
+      `<div>${esc(e.message)}${e.user ? ` <span class="muted">· ${esc(e.user)}</span>` : ""}</div>`;
+  } else {
+    const s = PCTL.summarise(items, state.labels, lane.label);
+    html = `<div class="d-head">${sw}<b>${esc(s.title)}</b><span class="muted"> · ${esc(fmtWhen(new Date(items[0].ts * 1000)))}–${esc(when(items[n - 1]))}</span></div>` +
+      (s.detail ? `<div>${esc(s.detail)}</div>` : "") +
+      items.slice(0, 3).map((e) => `<div class="d-row"><span class="muted">${esc(when(e))}</span> ${esc(state.labels[e.type] || e.type)} · ${esc(e.message)}${e.user ? ` · ${esc(e.user)}` : ""}</div>`).join("") +
+      (n > 3 ? `<div class="muted">and ${n - 3} more. Zoom in to see them separately, or see the event log.</div>` : "");
+  }
+  $("#detail").innerHTML = html;
+}
+
+function showPowerAt(ms) {
+  const h = state.history, t = ms / 1000;
+  const seg = h.segments.find(([a, b]) => t >= a && t < b);
+  if (!seg) return showPanelHint();
+  const [a, b, st] = seg;
+  const mins = Math.round((b - a) / 60);
+  const dur = mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`;
+  state.selected = null;
+  $$("#timeline .mk").forEach((m) => m.classList.remove("sel"));
+  const sw = st === "on" || st === "on_no_ssh" ? `<i class="sw" style="background:${css(st === "on" ? "--on" : "--nossh")}"></i>` : "";
+  const from = new Date(a * 1000), to = new Date(b * 1000);
+  const toText = PCTZ.dayKey(from) === PCTZ.dayKey(to) ? fmtTime(to) : fmtWhen(to);
+  $("#detail").innerHTML = `<div class="d-head">${sw}<b>${STATE_TEXT[st]}</b><span class="muted"> · ${esc(fmtWhen(from))} – ${esc(toText)} (${dur})</span></div>`;
+}
+
+// ---------- pointer: hover, tap, drag to zoom, pinch to zoom ----------
+const svgEl = $("#timeline");
+const pointers = new Map();
+let drag = null, pinch = null;
+
+function svgX(evt) {
+  const r = svgEl.getBoundingClientRect();
+  return ((evt.clientX - r.left) / r.width) * geo.W;
+}
+const msAt = (x) => geo.t0 + ((x - geo.X0) / (geo.X1 - geo.X0)) * (geo.t1 - geo.t0);
+const inPlot = (x) => geo && x >= geo.X0 && x <= geo.X1;
+
+function setHoverLine(x) {
+  const l = $("#hover-line");
+  if (!l) return;
+  if (x === null) { l.setAttribute("visibility", "hidden"); return; }
+  l.setAttribute("x1", x); l.setAttribute("x2", x); l.setAttribute("visibility", "visible");
+}
+function setSelection(xa, xb) {
+  const r = $("#zoom-sel");
+  if (!r) return;
+  if (xa === null) { r.setAttribute("visibility", "hidden"); return; }
+  const lo = Math.max(geo.X0, Math.min(xa, xb)), hi = Math.min(geo.X1, Math.max(xa, xb));
+  r.setAttribute("x", lo); r.setAttribute("width", Math.max(0, hi - lo)); r.setAttribute("visibility", "visible");
+}
+
+function zoomTo(startMs, endMs) {
+  const now = Date.now();
+  let a = Math.round(startMs / 1000), b = Math.round(Math.min(endMs, now) / 1000);
+  if (b - a < MIN_ZOOM) { const mid = (a + b) / 2; a = Math.round(mid - MIN_ZOOM / 2); b = a + MIN_ZOOM; }
+  if (b * 1000 > now) { b = Math.floor(now / 1000); a = b - Math.max(MIN_ZOOM, b - a); }
+  const max = 90 * 86400;
+  if (b - a > max) a = b - max;
+  state.zoom = { start: a, end: b };
+  state.selected = null;
+  refreshHistory();
+}
+
+svgEl.addEventListener("pointerdown", (e) => {
+  if (!geo) return;
+  pointers.set(e.pointerId, e);
+  if (pointers.size === 2) {
+    // Two fingers: pinch to zoom, anchored on the point between them
+    const [p1, p2] = [...pointers.values()];
+    const mid = (svgX(p1) + svgX(p2)) / 2;
+    pinch = { d0: Math.abs(svgX(p1) - svgX(p2)) || 1, mid: msAt(mid), span: geo.t1 - geo.t0, target: null };
+    drag = null;
+    return;
+  }
+  const x = svgX(e);
+  if (e.pointerType === "mouse" && e.button === 0 && inPlot(x) && !e.target.closest(".mk")) {
+    drag = { x0: x, x1: x };
+    svgEl.setPointerCapture(e.pointerId);
+  }
+});
+
+svgEl.addEventListener("pointermove", (e) => {
+  if (!geo) return;
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, e);
+  if (pinch && pointers.size === 2) {
+    const [p1, p2] = [...pointers.values()];
+    const d = Math.abs(svgX(p1) - svgX(p2)) || 1;
+    const span = Math.max(MIN_ZOOM * 1000, pinch.span * (pinch.d0 / d));
+    pinch.target = [pinch.mid - span / 2, pinch.mid + span / 2];
+    setSelection(geo.xOf(pinch.target[0]), geo.xOf(pinch.target[1]));
+    return;
+  }
+  const x = svgX(e);
+  if (drag) { drag.x1 = x; setSelection(drag.x0, drag.x1); setHoverLine(null); return; }
+  if (e.pointerType !== "mouse") return;
+  const mk = e.target.closest(".mk");
+  if (mk) { setHoverLine(null); if (state.selected !== mk.dataset.k) selectCluster(mk.dataset.k); return; }
+  if (inPlot(x)) { setHoverLine(x); showPowerAt(msAt(x)); } else setHoverLine(null);
+});
+
+function endPointer(e) {
+  if (!geo) return;
+  const wasPinch = pinch && pointers.size === 2;
+  pointers.delete(e.pointerId);
+  if (wasPinch) {
+    const target = pinch.target;
+    pinch = null;
+    setSelection(null);
+    if (target) zoomTo(target[0], target[1]);
+    return;
+  }
+  if (pinch) return;  // second finger of a finished pinch
+  if (drag) {
+    const { x0, x1 } = drag;
+    drag = null;
+    setSelection(null);
+    if (Math.abs(x1 - x0) > 6) {
+      const lo = Math.max(geo.X0, Math.min(x0, x1)), hi = Math.min(geo.X1, Math.max(x0, x1));
+      zoomTo(msAt(lo), msAt(hi));
+      return;
+    }
+  }
+  if (e.type !== "pointerup") return;
+  // A click or tap: on a marker shows it, elsewhere shows the power state at that time
+  const mk = e.target.closest(".mk");
+  if (mk) selectCluster(mk.dataset.k);
+  else if (inPlot(svgX(e))) showPowerAt(msAt(svgX(e)));
+}
+svgEl.addEventListener("pointerup", endPointer);
+svgEl.addEventListener("pointercancel", endPointer);
+svgEl.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && !drag) setHoverLine(null); });
+
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawTimeline, 150); });
+
+// ---------- hours per day ----------
 function drawDaily(h) {
   const card = $("#daily-card");
-  card.hidden = state.range === "24h";
+  const days = h.daily_hours;
+  card.hidden = days.length < 3;
   if (card.hidden) return;
-  const labels = h.daily_hours.map((d) => d.date);
+  const labels = days.map((d) => d.date);
+  const short = days.length <= 8;
   const cfg = {
     type: "bar",
-    data: { labels, datasets: [{ label: "Hours on", data: h.daily_hours.map((d) => d.hours), backgroundColor: css("--on"),
+    data: { labels, datasets: [{ label: "Hours on", data: days.map((d) => d.hours), backgroundColor: css("--on"),
       borderRadius: { topLeft: 4, topRight: 4 }, borderSkipped: "bottom", maxBarThickness: 28, categoryPercentage: 0.85, barPercentage: 0.9 }] },
     options: {
       animation: false, responsive: true, maintainAspectRatio: false,
+      onClick: (evt, els) => {
+        if (!els.length) return;
+        const [a, b] = PCTZ.dayRange(labels[els[0].index]);
+        zoomTo(a, b);
+        $("#timeline").scrollIntoView({ behavior: "smooth", block: "center" });  // the graph is above this chart
+      },
+      onHover: (evt, els) => { evt.native.target.style.cursor = els.length ? "pointer" : "default"; },
       scales: {
         x: { grid: { display: false }, border: { display: false },
              ticks: { color: css("--muted"), maxRotation: 0, autoSkipPadding: 10,
-                      callback: (v, i) => fmtDate(labels[i], state.range === "7d" ? { weekday: "short" } : { day: "numeric", month: "short" }) } },
+                      callback: (v, i) => fmtDate(labels[i], short ? { weekday: "short" } : { day: "numeric", month: "short" }) } },
         y: { beginAtZero: true, grid: { color: css("--grid") }, border: { display: false }, ticks: { color: css("--muted"), callback: (v) => v + "h" } },
       },
       plugins: { legend: { display: false },
         tooltip: { callbacks: {
           title: (items) => fmtDate(labels[items[0].dataIndex], { weekday: "long", day: "numeric", month: "long" }),
-          label: (item) => "On for " + hoursLabel(item.raw) } } },
+          label: (item) => "On for " + hoursLabel(item.raw),
+          footer: () => "Click to zoom to this day" } } },
     },
   };
   if (dailyChart) dailyChart.destroy();
   dailyChart = new Chart($("#daily"), cfg);
 }
 
+// ---------- event log: runs of related events collapse into one row ----------
 async function loadEvents() {
   try {
-    const evs = await api("/api/events?limit=200");
-    $("#event-rows").innerHTML = evs.map((e) => {
-      const c = catOf(e.type);
-      return `<tr><td>${esc(fmtWhen(new Date(e.ts * 1000)))}</td><td><span class="ev"><i style="background:${css(c.color)}"></i>${esc(state.labels[e.type] || e.type)}</span></td><td>${esc(e.message)}</td><td>${esc(e.user || "")}</td></tr>`;
-    }).join("") || `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`;
+    const evs = await api("/api/events?limit=300");
+    const colorOf = (type) => css(LANE_COLOR[categoryOf(type)] || "--ev-power");
+    const label = (e) => esc(state.labels[e.type] || e.type);
+    const row = (e, cls = "") => `<tr class="${cls}"><td>${esc(fmtWhen(new Date(e.ts * 1000)))}</td><td><span class="ev"><i style="background:${colorOf(e.type)}"></i>${label(e)}</span></td><td>${esc(e.message)}</td><td>${esc(e.user || "")}</td></tr>`;
+    const out = [];
+    for (const r of PCTL.groupLog(evs, categoryOf)) {
+      if (!r.group) { out.push(row(r.event)); continue; }
+      const items = r.items, newest = items[0], oldest = items[items.length - 1];
+      const key = String(oldest.id);  // stays the same as newer events arrive, so it stays open
+      const open = state.openGroups.has(key);
+      const lane = PCTL.LANES.find((l) => l.id === r.key);
+      const s = PCTL.summarise(items, state.labels, lane ? lane.label : "Events");
+      const by = [...new Set(items.map((e) => e.user).filter(Boolean))].join(", ");
+      const span = `${fmtWhen(new Date(oldest.ts * 1000))}–${fmtTime(new Date(newest.ts * 1000))}`;
+      out.push(`<tr class="grp" data-g="${key}" tabindex="0" role="button" aria-expanded="${open}"><td>${esc(span)}</td>` +
+        `<td><span class="ev"><span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span><i style="background:${colorOf(newest.type)}"></i>${esc(s.title)}</span></td>` +
+        `<td>${esc(s.detail)}</td><td>${esc(by)}</td></tr>`);
+      if (open) for (const e of items) out.push(row(e, "sub"));
+    }
+    $("#event-rows").innerHTML = out.join("") || `<tr><td colspan="4" class="muted">Nothing yet.</td></tr>`;
+    $$("#event-rows .grp").forEach((tr) => {
+      const toggle = () => {
+        const k = tr.dataset.g;
+        state.openGroups.has(k) ? state.openGroups.delete(k) : state.openGroups.add(k);
+        loadEvents();
+      };
+      tr.addEventListener("click", toggle);
+      tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+    });
   } catch { /* ignore */ }
 }
 
@@ -544,6 +736,7 @@ async function boot() {
   $("#app-view").hidden = false;
   $("#who-name").textContent = me.user.username;
   $$("[data-admin]").forEach((el) => (el.hidden = !me.user.is_admin));
+  loadLanePrefs();
   renderFilters();
   if (!$("#ext-until").value) $("#ext-until").value = localInput(tzAt(0, +parts(new Date()).hour + 1));
   await refreshStatus().catch(() => {});
@@ -556,5 +749,5 @@ async function boot() {
   ];
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.me) { refreshStatus().catch(() => {}); refreshHistory(); } });
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { _hatch = null; renderFilters(); drawTimeline(); if (state.history) drawDaily(state.history); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderFilters(); drawTimeline(); if (state.history) drawDaily(state.history); });
 boot();

@@ -29,7 +29,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from . import notify, policy
 from .config import Config
-from .db import EVENT_TYPES, Database
+from .db import EVENT_CATEGORIES, EVENT_TYPES, SYSTEM_EVENTS, Database
 from .monitor import Monitor
 from .pc import PCClient, WindowsPC
 
@@ -302,39 +302,63 @@ def hours_per_day(segs: list[Segment], start: int, end: int, tz: Any) -> dict[st
 
 
 RANGE_HOURS = {"24h": 24, "7d": 24 * 7, "30d": 24 * 30, "90d": 24 * 90}
+MIN_ZOOM_SECONDS = 5 * 60
+
+
+def hidden_events(user: CurrentUser) -> frozenset[str]:
+    """Event types this user doesn't see: system events are for admins only."""
+    return frozenset() if user.is_admin else SYSTEM_EVENTS
 
 
 @router.get("/history")
 def history(
-    _: User, svc: Svc, rng: Annotated[Literal["24h", "7d", "30d", "90d"], Query(alias="range")] = "24h"
+    user: User,
+    svc: Svc,
+    rng: Annotated[Literal["24h", "7d", "30d", "90d"], Query(alias="range")] = "24h",
+    start: int | None = None,
+    end: int | None = None,
 ) -> dict[str, Any]:
-    end = int(svc.now().timestamp())
-    start = end - RANGE_HOURS[rng] * 3600
-    segs = build_segments(svc.db, start, end, svc.config.poll_seconds, end)
-    events = svc.db.events_between(start, end)
+    """History for one of the fixed ranges, or for any `start`-`end` window (Unix times) when zoomed in."""
+    now = int(svc.now().timestamp())
+    if start is not None and end is not None:
+        end = min(end, now)
+        if end - start < MIN_ZOOM_SECONDS:
+            raise HTTPException(400, "Zoom window must be at least 5 minutes")
+        if end - start > RANGE_HOURS["90d"] * 3600:
+            raise HTTPException(400, "Zoom window can be at most 90 days")
+    elif start is not None or end is not None:
+        raise HTTPException(400, "Give both start and end, or neither")
+    else:
+        end = now
+        start = end - RANGE_HOURS[rng] * 3600
+    segs = build_segments(svc.db, start, end, svc.config.poll_seconds, now)
+    events = svc.db.events_between(start, end, exclude=hidden_events(user))
     daily = hours_per_day(segs, start, end, svc.config.tz)
     counts: dict[str, int] = defaultdict(int)
     for e in events:
         counts[e["type"]] += 1
+    stats: dict[str, float | int] = {
+        "on_hours": round(sum(b - a for a, b, s in segs if s.startswith("on")) / 3600, 2),
+        "turned_on_outside": counts["power_on_outside"],
+        "shutdowns": counts["shutdown_sent"],
+    }
+    if user.is_admin:
+        stats["ssh_problems"] = counts["ssh_unreachable"]
     return {
         "start": start,
         "end": end,
         "segments": segs,
         "events": events,
         "daily_hours": [{"date": k, "hours": round(v, 2)} for k, v in daily.items()],
-        "stats": {
-            "on_hours": round(sum(b - a for a, b, s in segs if s.startswith("on")) / 3600, 2),
-            "turned_on_outside": counts["power_on_outside"],
-            "shutdowns": counts["shutdown_sent"],
-            "ssh_problems": counts["ssh_unreachable"],
-        },
+        "stats": stats,
         "event_labels": EVENT_TYPES,
+        "event_categories": EVENT_CATEGORIES,
     }
 
 
 @router.get("/events")
-def events(_: User, svc: Svc, limit: int = 200) -> list[dict[str, Any]]:
-    return svc.db.recent_events(min(max(limit, 1), 1000))
+def events(user: User, svc: Svc, limit: int = 200) -> list[dict[str, Any]]:
+    return svc.db.recent_events(min(max(limit, 1), 1000), exclude=hidden_events(user))
 
 
 # ---------- controls ----------

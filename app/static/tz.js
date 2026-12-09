@@ -61,7 +61,20 @@ var PCTZ = (function () {
     return new Date(t);
   }
 
+  // The moments a calendar day (YYYY-MM-DD) starts and ends in the zone: 23 or 25 hours apart
+  // when the clocks change that day.
+  function dayRange(iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    const startOf = (dd) => {
+      const wall = Date.UTC(y, m - 1, dd);
+      let t = wall - offset(wall);
+      t = wall - offset(t);
+      return t;
+    };
+    return [startOf(d), startOf(d + 1)];
+  }
+
   const setZone = (z) => { zone = z; };
-  return { fmt, parts, offset, dayKey, fmtTime, fmtWhen, fmtDate, localInput, tzAt, setZone };
+  return { fmt, parts, offset, dayKey, fmtTime, fmtWhen, fmtDate, localInput, tzAt, dayRange, setZone };
 })();
 if (typeof module !== "undefined") module.exports = PCTZ;

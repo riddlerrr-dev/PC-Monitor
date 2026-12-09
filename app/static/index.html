@@ -108,7 +108,7 @@
       <div class="chart-head">
         <div>
           <h2>Power history</h2>
-          <p class="small muted">When the PC was on, with events marked. Hover or tap for details.</p>
+          <p class="small muted">When the PC was on, with events underneath. Drag across the graph to zoom in, or pinch on a phone.</p>
         </div>
         <div class="seg" id="range">
           <button data-range="24h" class="active">24h</button>
@@ -117,16 +117,21 @@
           <button data-range="90d">90 days</button>
         </div>
       </div>
-      <div class="filters" id="filters"></div>
-      <div class="chart-wrap">
-        <canvas id="timeline" aria-label="Power history chart" role="img"></canvas>
-        <div class="tooltip" id="tip" hidden></div>
+      <div class="filters" id="filters" role="group" aria-label="Event rows to show"></div>
+      <div class="zoom-bar" id="zoom-bar" hidden>
+        <span id="zoom-label"></span>
+        <button class="btn small-btn" id="zoom-reset">Reset zoom</button>
       </div>
+      <div class="timeline-wrap">
+        <svg id="timeline" role="img" aria-label="Power history graph"></svg>
+      </div>
+      <div class="detail-panel" id="detail" aria-live="polite"></div>
       <div class="legend" id="legend"></div>
     </div>
 
     <div class="card" id="daily-card" hidden>
       <h2>Hours on per day</h2>
+      <p class="small muted">Click or tap a day to zoom the graph to it.</p>
       <div class="chart-wrap short"><canvas id="daily" aria-label="Hours on per day" role="img"></canvas></div>
     </div>
 
@@ -237,9 +242,8 @@
 <div class="toast" id="toast" hidden></div>
 
 <script src="/static/vendor/chart.umd.min.js"></script>
-<script src="/static/vendor/chartjs-adapter-date-fns.bundle.min.js"></script>
-<script src="/static/vendor/chartjs-plugin-annotation.min.js"></script>
 <script src="/static/tz.js"></script>
+<script src="/static/timeline.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>
