@@ -14,13 +14,18 @@ I used Claude to help turn my requirements into a working application, testing t
 
 ## Screenshots
 
-The overview: current status, quick controls, and a power-history graph with events marked on it.
+The overview: current status, quick controls, and the power-history graph. Events sit in rows under the chart, and
+repeats merge into one marker with a count.
 
 ![Overview page with status, controls and power-history graph](docs/dashboard.png)
 
 Per-day allowed hours, with a holiday mode that overrides them.
 
 ![Schedule page with per-day hours and holiday mode](docs/schedule.png)
+
+Back-to-back events collapse into one row in the event log, which expands to show each one.
+
+![Event log with a run of shutdowns grouped and expanded](docs/event-log.png)
 
 <img src="docs/mobile.png" alt="Overview page on a phone in dark mode" width="300">
 
@@ -36,7 +41,12 @@ These were taken in demo mode with made-up history (see [Preview with fake data]
 - **Staged warnings.** By default it warns 15, 5 and 1 minute before the cut-off. Each warning also schedules the shutdown *on the PC itself*, so it still happens if this server goes offline.
 - **Switched back on outside hours.** The first time, it gets a short countdown (60 seconds by default). After that it's shut down immediately, and you're notified.
 - **Tamper alert.** If the PC is on the network but SSH stops answering (the service was stopped, the firewall blocks it, and so on), you get an alert.
-- **History.** A power-history graph with events marked on it (hover or tap for details), daily totals, and an event log showing who changed what.
+- **History.** A power-history graph with the events underneath in rows: **Enforcement** (warnings, shutdowns,
+  turned on out of hours), **Changes** (who changed what), and **System** (SSH and server problems, shown to admins
+  only). Markers too close together merge into one with a count. Hover or tap for details in the panel below the
+  graph. **Drag across it to zoom in** (pinch on a phone), or click a day in the hours-per-day chart. Each row can be
+  switched off, and the choice is remembered.
+- **Event log** in which back-to-back events collapse into one expandable row, such as a run of shutdown attempts.
 - **Separate logins** for each person, with admins who can add and remove people.
 - **Phone alerts** through [ntfy](https://ntfy.sh), which has free iOS and Android apps.
 

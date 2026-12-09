@@ -148,3 +148,42 @@ def test_static_pages(client):
     assert client.get("/").status_code == 200
     assert client.get("/static/tz.js").status_code == 200
     assert client.get("/api/health").json() == {"ok": True}
+
+
+# ---------- zoom windows and admin-only system events ----------
+
+
+def _log_events(client):
+    db = client.app.state.services.db
+    now = int(client.app.state.services.now().timestamp())
+    db.add_event("ssh_unreachable", "SSH isn't answering", ts=now - 600)
+    db.add_event("shutdown_sent", "Shutdown sent in 60s", ts=now - 500)
+    db.add_event("power_off", "PC turned off", ts=now - 400)
+    return now
+
+
+def test_zoom_window(admin):
+    now = _log_events(admin)
+    h = admin.get(f"/api/history?start={now - 3600}&end={now}").json()
+    assert h["end"] - h["start"] == 3600 and len(h["events"]) == 3
+    assert h["event_categories"]["shutdown_sent"] == "enforcement"
+    # The future is clipped to now
+    assert admin.get(f"/api/history?start={now - 3600}&end={now + 9999}").json()["end"] <= now
+    assert admin.get(f"/api/history?start={now - 60}&end={now}").status_code == 400  # under 5 minutes
+    assert admin.get(f"/api/history?start={now - 3600}").status_code == 400  # end missing
+    assert admin.get(f"/api/history?start={now - 100 * 86400}&end={now}").status_code == 400  # over 90 days
+
+
+def test_system_events_are_admin_only(admin):
+    now = _log_events(admin)
+    admin.post("/api/users", json={"username": "mum", "password": "password1"}, headers=H)
+    assert "ssh_unreachable" in [e["type"] for e in admin.get("/api/events").json()]
+    assert "ssh_problems" in admin.get("/api/history").json()["stats"]
+
+    admin.post("/api/logout", headers=H)
+    admin.post("/api/login", json={"username": "mum", "password": "password1"}, headers=H)
+    types = [e["type"] for e in admin.get("/api/events").json()]
+    assert "ssh_unreachable" not in types and {"shutdown_sent", "power_off"} <= set(types)
+    h = admin.get(f"/api/history?start={now - 3600}&end={now}").json()
+    assert [e["type"] for e in h["events"]] == ["shutdown_sent", "power_off"]
+    assert "ssh_problems" not in h["stats"]

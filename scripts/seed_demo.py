@@ -69,6 +69,17 @@ while day < now:
             t += timedelta(seconds=step)
     day += timedelta(days=1)
 
+# A dry-run burst like a real screenshot: "shut down" every 1-2 minutes while the PC stays on
+burst_end = (now - timedelta(days=1)).replace(hour=20, minute=59)
+for i, back in enumerate([0, 1, 3, 4, 6, 7, 9, 10, 12, 13, 15]):
+    events.append(
+        (
+            burst_end - timedelta(minutes=back),
+            "shutdown_sent",
+            f"Shutdown sent immediately, outside allowed hours (attempt {40 - i})",
+            None,
+        )
+    )
 events.append((now - timedelta(days=3, hours=4), "block_on", "Blocked until Thu 07:00", "mum"))
 events.append((now - timedelta(days=2, hours=13), "block_off", "Block ended (time reached)", None))
 events.append((now - timedelta(days=5, hours=2), "extension", "Allowed until 21:30", "dad"))
