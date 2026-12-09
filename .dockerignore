@@ -1,7 +1,11 @@
-data/
-.env
-demo-data/
 **/__pycache__
-tests/
-scripts/
+.env
+.github/
 .venv/
+_site/
+data/
+demo-data/
+demo/
+node_modules/
+scripts/
+tests/

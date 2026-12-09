@@ -5,5 +5,8 @@
 .ruff_cache/
 .venv/
 __pycache__/
+_site/
 data/
 demo-data/
+node_modules/
+www/

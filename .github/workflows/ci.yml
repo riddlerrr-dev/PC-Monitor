@@ -52,6 +52,24 @@ jobs:
         run: node --check app/static/app.js && node --check app/static/tz.js
       - run: sh tests/run_tz_tests.sh
 
+  demo:
+    name: Demo site works
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build the demo, served from a sub-folder like GitHub Pages
+        run: |
+          python3 scripts/build_demo.py www/PC-Monitor
+          python3 -m http.server -d www 8765 --bind 127.0.0.1 &
+      - name: Install a browser
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium
+      - run: node tests/demo_smoke.mjs http://127.0.0.1:8765/PC-Monitor/
+
   docker:
     name: Docker image builds
     runs-on: ubuntu-latest
