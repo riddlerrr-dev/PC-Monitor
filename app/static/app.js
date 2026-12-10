@@ -174,13 +174,13 @@ $("#shutdown-btn").addEventListener("click", () => {
 });
 $("#message-btn").addEventListener("click", () => {
   const m = prompt("Message to show on the PC:");
-  if (m) act(() => api("/api/message", { method: "POST", body: { message: m } }), "Message sent");
+  if (m) act(async () => { await api("/api/message", { method: "POST", body: { message: m } }); refreshHistory(); }, "Message sent");
 });
 
 // ---------- history: power graph, event strip, zoom ----------
 // The graph is SVG drawn here: a power chart (when the PC was on) and, under it, one row per kind
 // of event. Markers too close to tell apart merge into one with a count; zooming in splits them.
-const LANE_COLOR = { enforcement: "--ev-enforce", changes: "--ev-change", system: "--ev-alert" };
+const LANE_COLOR = { enforcement: "--ev-enforce", changes: "--ev-change", system: "--ev-alert", messages: "--ev-message" };
 const STATE_TEXT = { on: "On", on_no_ssh: "On, but SSH not answering", off: "Off", unknown: "No data (monitor offline)" };
 const G = { left: 96, right: 10, powerTop: 10, powerH: 58, laneTop: 92, laneH: 28, axisH: 22 };
 const MIN_ZOOM = 5 * 60;  // seconds
@@ -220,7 +220,8 @@ function renderFilters() {
     `<span><i style="background:${css("--on")}"></i>PC on</span>` +
     `<span><i style="background:${css("--nossh")}"></i>On, but SSH not answering</span>` +
     `<span><i class="hatch-swatch"></i>No data (monitor offline)</span>` +
-    `<span><svg width="12" height="12" aria-hidden="true"><path d="M6 1 L11 6 L6 11 L1 6 Z" style="fill:${css("--ev-enforce")}"/></svg>Turned on out of hours</span>`;
+    `<span><svg width="12" height="12" aria-hidden="true"><path d="M6 1 L11 6 L6 11 L1 6 Z" style="fill:${css("--ev-enforce")}"/></svg>Turned on out of hours</span>` +
+    `<span><svg width="12" height="12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="3" style="fill:${css("--ev-message")}"/></svg>Message sent</span>`;
 }
 
 async function refreshHistory() {
@@ -284,7 +285,7 @@ function drawTimeline() {
   p.push(`<defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" style="stroke:${css("--grid")};stroke-width:2"/></pattern></defs>`);
   const lastLaneY = G.laneTop + (Math.max(lanes.length, 1) - 1) * G.laneH;
   // Grid and axis
-  for (const tk of PCTL.ticks(t0, t1, PCTZ, Math.max(3, Math.floor((X1 - X0) / 90))).ticks) {
+  for (const tk of PCTL.ticks(t0, t1, PCTZ, Math.max(3, Math.floor((X1 - X0) / 56))).ticks) {
     const x = xOf(tk.t);
     p.push(`<line x1="${x}" x2="${x}" y1="${G.powerTop}" y2="${lastLaneY + 10}" style="stroke:${css("--grid")};stroke-width:1"/>`);
     p.push(`<text x="${x}" y="${H - 6}" text-anchor="middle" class="ax">${esc(tk.label)}</text>`);
@@ -324,6 +325,8 @@ function drawTimeline() {
         p.push(`<rect x="${c.x0 - 10}" y="${y - 9}" width="${c.x1 - c.x0 + 20}" height="18" rx="9" style="fill:${color};fill-opacity:0.18"/>`);
         p.push(`<circle class="dot" cx="${c.x0}" cy="${y}" r="8.5" style="fill:${color}"/>`);
         p.push(`<text x="${c.x0}" y="${y + 3.8}" text-anchor="middle" class="count">${n > 99 ? "99+" : n}</text>`);
+      } else if (c.items[0].type === "message_sent") {
+        p.push(`<rect class="dot" x="${c.x0 - 5.5}" y="${y - 5.5}" width="11" height="11" rx="3" style="fill:${color}"/>`);
       } else if (c.items[0].type === "power_on_outside") {
         p.push(`<path class="dot" d="M${c.x0} ${y - 6.5} L${c.x0 + 6.5} ${y} L${c.x0} ${y + 6.5} L${c.x0 - 6.5} ${y} Z" style="fill:${color}"/>`);
       } else {
@@ -369,7 +372,8 @@ function selectCluster(k) {
       `<div>${esc(e.message)}${e.user ? ` <span class="muted">· ${esc(e.user)}</span>` : ""}</div>`;
   } else {
     const s = PCTL.summarise(items, state.labels, lane.label);
-    html = `<div class="d-head">${sw}<b>${esc(s.title)}</b><span class="muted"> · ${esc(fmtWhen(new Date(items[0].ts * 1000)))}–${esc(when(items[n - 1]))}</span></div>` +
+    const span = when(items[0]) === when(items[n - 1]) ? "" : `–${when(items[n - 1])}`;
+    html = `<div class="d-head">${sw}<b>${esc(s.title)}</b><span class="muted"> · ${esc(fmtWhen(new Date(items[0].ts * 1000)) + span)}</span></div>` +
       (s.detail ? `<div>${esc(s.detail)}</div>` : "") +
       items.slice(0, 3).map((e) => `<div class="d-row"><span class="muted">${esc(when(e))}</span> ${esc(state.labels[e.type] || e.type)} · ${esc(e.message)}${e.user ? ` · ${esc(e.user)}` : ""}</div>`).join("") +
       (n > 3 ? `<div class="muted">and ${n - 3} more. Zoom in to see them separately, or see the event log.</div>` : "");
@@ -556,9 +560,10 @@ async function loadEvents() {
       const lane = PCTL.LANES.find((l) => l.id === r.key);
       const s = PCTL.summarise(items, state.labels, lane ? lane.label : "Events");
       const by = [...new Set(items.map((e) => e.user).filter(Boolean))].join(", ");
-      const span = `${fmtWhen(new Date(oldest.ts * 1000))}–${fmtTime(new Date(newest.ts * 1000))}`;
+      const first = fmtWhen(new Date(oldest.ts * 1000)), last = fmtTime(new Date(newest.ts * 1000));
+      const span = first.endsWith(last) ? first : `${first}–${last}`;  // all in the same minute: one time
       out.push(`<tr class="grp" data-g="${key}" tabindex="0" role="button" aria-expanded="${open}"><td>${esc(span)}</td>` +
-        `<td><span class="ev"><span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span><i style="background:${colorOf(newest.type)}"></i>${esc(s.title)}</span></td>` +
+        `<td><span class="ev"><span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span><i style="background:${css(LANE_COLOR[r.key] || "--ev-power")}"></i>${esc(s.title)}</span></td>` +
         `<td>${esc(s.detail)}</td><td>${esc(by)}</td></tr>`);
       if (open) for (const e of items) out.push(row(e, "sub"));
     }
@@ -621,7 +626,7 @@ async function loadSettings() {
   $("#enforce").checked = s.enforcement_enabled;
   $("#ntfy-url").value = s.notify.ntfy_url || "";
   $("#ntfy-token").value = s.notify.ntfy_token || "";
-  const skip = new Set(["monitor_started", "settings_changed"]);
+  const skip = new Set(["monitor_started", "settings_changed", "message_sent"]);
   $("#notify-events").innerHTML = Object.entries(s.event_labels).filter(([k]) => !skip.has(k)).map(([k, v]) =>
     `<label><input type="checkbox" value="${k}" ${s.notify.events.includes(k) ? "checked" : ""}> ${esc(v)}</label>`).join("");
   const p = s.pc;

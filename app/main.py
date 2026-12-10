@@ -450,10 +450,11 @@ class MessageIn(BaseModel):
 
 
 @router.post("/message")
-async def message(body: MessageIn, _: User, svc: Svc) -> dict[str, bool]:
+async def message(body: MessageIn, user: User, svc: Svc) -> dict[str, bool]:
     ok, out = await asyncio.to_thread(svc.pc.send_message, body.message)
     if not ok:
         raise HTTPException(502, f"Couldn't send: {out}")
+    svc.db.add_event("message_sent", body.message, user.username)  # only once it's really been shown
     return {"ok": True}
 
 

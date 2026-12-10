@@ -45,8 +45,8 @@ These were taken in demo mode with made-up history (see [Preview with fake data]
 - **Switched back on outside hours.** The first time, it gets a short countdown (60 seconds by default). After that it's shut down immediately, and you're notified.
 - **Tamper alert.** If the PC is on the network but SSH stops answering (the service was stopped, the firewall blocks it, and so on), you get an alert.
 - **History.** A power-history graph with the events underneath in rows: **Enforcement** (warnings, shutdowns,
-  turned on out of hours), **Changes** (who changed what), and **System** (SSH and server problems, shown to admins
-  only). Markers too close together merge into one with a count. Hover or tap for details in the panel below the
+  turned on out of hours), **Changes** (who changed what), **System** (SSH and server problems, shown to admins
+  only), and **Messages** (what was sent to the PC, and by whom). Markers too close together merge into one with a count. Hover or tap for details in the panel below the
   graph. **Drag across it to zoom in** (pinch on a phone), or click a day in the hours-per-day chart. Each row can be
   switched off, and the choice is remembered.
 - **Event log** in which back-to-back events collapse into one expandable row, such as a run of shutdown attempts.
@@ -182,7 +182,8 @@ Warnings use `shutdown /s /t <seconds> /c "<message>"`, which shows a Windows no
 **Send a message** uses `msg *` on Windows Pro and Education. Windows Home doesn't have `msg`, so there the site
 creates a scheduled task called "PC Monitor message" and starts it to show the pop-up. SSH commands run in a hidden
 background session, but a task assigned to the Users group runs on the screen of whoever is signed in. No setup is
-needed: the task is created (or re-created, if deleted) each time a message is sent. A full-screen game may hide the
+needed: the task is created (or re-created, if deleted) each time a message is sent. Sent messages are logged
+with who sent them and appear in the graph's Messages row. A full-screen game may hide the
 pop-up until it's minimised.
 
 ## Limits: if the PC's user is an administrator
