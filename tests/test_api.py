@@ -187,3 +187,26 @@ def test_system_events_are_admin_only(admin):
     h = admin.get(f"/api/history?start={now - 3600}&end={now}").json()
     assert [e["type"] for e in h["events"]] == ["shutdown_sent", "power_off"]
     assert "ssh_problems" not in h["stats"]
+
+
+# ---------- messages ----------
+
+
+def test_sent_message_is_logged_for_everyone(admin):
+    assert admin.post("/api/message", json={"message": "Dinner's ready!"}, headers=H).status_code == 200
+    admin.post("/api/users", json={"username": "mum", "password": "password1"}, headers=H)
+    admin.post("/api/logout", headers=H)
+    admin.post("/api/login", json={"username": "mum", "password": "password1"}, headers=H)
+    msgs = [e for e in admin.get("/api/events").json() if e["type"] == "message_sent"]
+    assert [(e["message"], e["user"]) for e in msgs] == [("Dinner's ready!", "alex")]
+    h = admin.get("/api/history").json()
+    assert h["event_categories"]["message_sent"] == "messages"
+    assert any(e["type"] == "message_sent" for e in h["events"])
+
+
+def test_failed_message_is_not_logged(admin):
+    svc = admin.app.state.services
+    svc.pc.send_message = lambda message: (False, "SSHException: connection reset")
+    r = admin.post("/api/message", json={"message": "Hello"}, headers=H)
+    assert r.status_code == 502
+    assert not any(e["type"] == "message_sent" for e in admin.get("/api/events").json())

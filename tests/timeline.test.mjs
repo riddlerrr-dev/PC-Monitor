@@ -38,6 +38,14 @@ test("multi-day ticks fall on London midnight, including across a clock change",
   assert.equal(ticks[0].label, "21 Oct");
 });
 
+test("ranges over a day and a half are labelled with dates, however much room there is", () => {
+  for (const maxTicks of [4, 8, 20]) {
+    const { step, ticks } = TL.ticks(Z("2026-12-03T14:00:00Z"), Z("2026-12-10T14:00:00Z"), TZ, maxTicks);
+    assert.ok(step >= 24 * H, `step ${step / H} h with room for ${maxTicks}`);
+    assert.ok(ticks.length >= 2 && ticks.every((t) => /^\d+ \w{3}$/.test(t.label)), ticks.map((t) => t.label).join(","));
+  }
+});
+
 test("a 10-minute zoom gets 5-minute ticks", () => {
   const { step } = TL.ticks(Z("2026-12-08T20:50:00Z"), Z("2026-12-08T21:00:00Z"), TZ);
   assert.equal(step, 5 * 6e4);
@@ -90,6 +98,7 @@ test("short runs, long gaps and other kinds of event keep rows separate", () => 
   assert.ok(TL.groupLog(interrupted, cat).every((r) => !r.group));  // a change in between splits the run
 });
 
-test("lanes: enforcement and changes for everyone, system for admins only", () => {
-  assert.deepEqual(TL.LANES.map((l) => [l.id, !!l.adminOnly]), [["enforcement", false], ["changes", false], ["system", true]]);
+test("lanes: enforcement, changes and messages for everyone, system for admins only", () => {
+  assert.deepEqual(TL.LANES.map((l) => [l.id, !!l.adminOnly]),
+    [["enforcement", false], ["changes", false], ["system", true], ["messages", false]]);
 });

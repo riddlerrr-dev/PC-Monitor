@@ -55,6 +55,7 @@ EVENT_TYPES = {
     "enforcement_off": "Enforcement paused",
     "enforcement_on": "Enforcement resumed",
     "monitor_started": "Monitor started",
+    "message_sent": "Message sent",
 }
 
 # What each event is about, which decides where it appears in the graph and who sees it.
@@ -76,6 +77,7 @@ EVENT_CATEGORIES: dict[str, str] = {
     "ssh_restored": "system",
     "shutdown_failed": "system",
     "monitor_started": "system",
+    "message_sent": "messages",
     "power_on": "power",
     "power_off": "power",
 }

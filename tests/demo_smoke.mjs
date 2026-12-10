@@ -20,7 +20,10 @@ page.on("pageerror", (e) => errors.push(e.message));
 page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 page.on("response", (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
 
-await page.goto(url);
+// Wait for the web server: it may still be starting when this script runs
+for (let i = 0; ; i++) {
+  try { await page.goto(url); break; } catch (e) { if (i >= 20) throw e; await page.waitForTimeout(500); }
+}
 await check("opens signed in, with the demo banner", async () => {
   await page.waitForSelector("#app-view:not([hidden])", { timeout: 10000 });
   await page.waitForSelector(".demo-banner");
@@ -34,7 +37,7 @@ await check("graph has its three event rows and history", async () => {
   await page.waitForTimeout(800);
   const lanes = await page.$$eval("#timeline .lane-label", (l) => l.map((x) => x.textContent).join(","));
   const markers = await page.$$eval("#timeline .mk", (m) => m.length);
-  if (lanes !== "Power,Enforcement,Changes,System" || markers < 5) throw new Error(`${lanes}, ${markers} markers`);
+  if (lanes !== "Power,Enforcement,Changes,System,Messages" || markers < 5) throw new Error(`${lanes}, ${markers} markers`);
   return `${markers} markers`;
 });
 await check("event log has grouped rows", async () => {

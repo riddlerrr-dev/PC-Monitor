@@ -10,18 +10,21 @@ var PCTL = (function () {
     { id: "enforcement", label: "Enforcement" },
     { id: "changes", label: "Changes" },
     { id: "system", label: "System", adminOnly: true },
+    { id: "messages", label: "Messages" },
   ];
 
   // ---------- axis ticks ----------
 
   const STEPS = [5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR,
-    DAY, 2 * DAY, 7 * DAY, 14 * DAY];
+    DAY, 2 * DAY, 7 * DAY, 14 * DAY, 28 * DAY];
 
   // Ticks on round wall-clock times in the server's zone (e.g. every 2 hours on the hour), so they
   // stay on 00:00, 02:00... across a clock change. `tz` is PCTZ (tz.js).
   function ticks(start, end, tz, maxTicks = 8) {
     const span = end - start;
-    const step = STEPS.find((s) => span / s <= maxTicks) || STEPS[STEPS.length - 1];
+    // Over about a day and a half, label whole days only: "00:00, 12:00, 00:00" would hide the dates
+    const minStep = span > 1.5 * DAY ? DAY : 0;
+    const step = STEPS.find((s) => s >= minStep && span / s <= maxTicks) || STEPS[STEPS.length - 1];
     const wallStart = start + tz.offset(start);
     const wallEnd = end + tz.offset(end);
     const times = [];

@@ -25,7 +25,8 @@
     "settings_changed": "Settings changed",
     "enforcement_off": "Enforcement paused",
     "enforcement_on": "Enforcement resumed",
-    "monitor_started": "Monitor started"
+    "monitor_started": "Monitor started",
+    "message_sent": "Message sent"
   }/*END*/;
   const EVENT_CATEGORIES = /*EVENT_CATEGORIES*/{
     "warning": "enforcement",
@@ -44,6 +45,7 @@
     "ssh_restored": "system",
     "shutdown_failed": "system",
     "monitor_started": "system",
+    "message_sent": "messages",
     "power_on": "power",
     "power_off": "power"
   }/*END*/;
@@ -162,6 +164,11 @@
     addEvent(at(isoDay(45), 10, 12), "holiday_on", `Holiday mode on until ${isoDay(38)}`, "alex");
     addEvent(at(isoDay(37), 0, 0, 30), "holiday_off", "Holiday mode ended (end date passed)");
     addEvent(at(isoDay(20), 19, 15), "settings_changed", "Warning settings updated", "alex");
+    addEvent(at(isoDay(1), 18, 30), "message_sent", "Dinner's ready! Come down please", "mum");
+    addEvent(at(isoDay(1), 20, 52), "message_sent", "Bedtime soon, save your game!", "dad");
+    addEvent(at(isoDay(2), 18, 45), "message_sent", "Dinner in 10 minutes", "mum");
+    addEvent(at(isoDay(6), 17, 20), "message_sent", "Homework first please", "mum");
+    addEvent(at(isoDay(0), 17, 30), "message_sent", "Dinner's ready!", "mum");
     // The server was off for a few hours one night
     const y4 = isoDay(4);
     db.spans.push([at(y4, 1), at(y4, 6), "unknown"]);
@@ -359,7 +366,9 @@
         addEvent(nowS(), "shutdown_sent", `Manual shutdown in ${body.seconds ?? 60}s`, who);
         return [200, { ok: true }];
       case "POST /message":
-        return db.live.onSince ? [200, { ok: true }] : [502, { detail: "Couldn't send: the PC is off" }];
+        if (!db.live.onSince) return [502, { detail: "Couldn't send: the PC is off" }];
+        addEvent(nowS(), "message_sent", String(body.message || "").slice(0, 200), who);
+        return [200, { ok: true }];
       case "GET /settings": {
         const s = JSON.parse(JSON.stringify(db.settings));
         delete s.block; delete s.extension;
