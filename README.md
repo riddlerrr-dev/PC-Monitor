@@ -53,6 +53,63 @@ These were taken in demo mode with made-up history (see [Preview with fake data]
 - **Separate logins** for each person, with admins who can add and remove people.
 - **Phone alerts** through [ntfy](https://ntfy.sh), which has free iOS and Android apps.
 
+## Roadmap
+
+Today, PC Monitor is a self-hosted Docker app for people comfortable setting up SSH. The goal is something any family
+can set up in a few minutes, built on four principles:
+
+- **No cloud.** It runs on a box in your home, and your data stays there.
+- **No snooping.** It controls *when* the PC is used, not what's on the screen.
+- **Fair to the child.** They can see the rules, ask for more time, and see exactly what it can and can't see.
+- **Can't be switched off silently.** Anything that stops it is detected and reported.
+
+### Phase 1: a proper Windows app
+
+Replace SSH with a small Windows service and tray app.
+
+- [ ] A Windows service that enforces the schedule, even with no network
+- [ ] Pairing with a 6-digit code, after which the PC only takes commands from its own hub
+- [ ] A tray app showing that the PC is managed, today's hours and the time left
+- [ ] Offline protection: a clock tamper check, running in Safe Mode, and events reported once back online
+- [ ] "Waiting for PC" in the dashboard for changes made while it's offline
+
+### Phase 2: accounts and permissions
+
+- [ ] The installer picks the child's account (or creates one), sets up a parent admin account, and makes the child a
+  standard user
+- [ ] A generated admin password that parents can view after re-entering their own, changed after each view, with a
+  printable recovery sheet
+- [ ] "Ask to run as admin": installers from trusted publishers are approved automatically, anything else goes to the
+  parents
+- [ ] Permissions instead of a single admin role, so parents can see the admin password without the system warnings
+
+### Phase 3: the child's side
+
+- [ ] An "Ask for more time" button
+- [ ] A daily "finishing up" extension, with its length set by the parents
+- [ ] A "What PC Monitor can and can't see" page
+- [ ] Daily limits on signed-in time or active time
+
+### Phase 4: families
+
+- [ ] More than one PC or child
+- [ ] A weekly summary for parents (hours only, no apps or sites)
+- [ ] A "Test it" button that checks everything works
+- [ ] Installable on a phone's home screen
+- [ ] Graduation: one button removes everything and gives the child back their admin rights
+
+### Phase 5: easy setup
+
+- [ ] A Raspberry Pi image with a setup wizard
+- [ ] A Home Assistant add-on
+- [ ] Remote access through Tailscale
+- [ ] Automatic updates
+- [ ] Encrypted backups to your own Google Drive or OneDrive
+- [ ] Optional: blocking at the router, for supported routers (UniFi, OpenWrt, Firewalla)
+- [ ] A signed installer, and a licence, ahead of a public release
+
+The order may change as things are built.
+
 ## How I used AI
 
 I used Claude extensively throughout development to generate and refine the application's Python backend, web interface and automation logic.
