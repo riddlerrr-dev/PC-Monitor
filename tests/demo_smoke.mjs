@@ -34,13 +34,15 @@ await check("status card shows the PC", async () => {
 });
 await check("graph has its three event rows and history", async () => {
   await page.click('[data-range="7d"]');
-  await page.waitForTimeout(800);
+  // Wait for the 7-day data to be drawn, not a fixed time: CI machines can be slow
+  await page.waitForFunction(() => document.querySelector("#tiles")?.textContent.includes("last 7 days"), null, { timeout: 10000 });
   const lanes = await page.$$eval("#timeline .lane-label", (l) => l.map((x) => x.textContent).join(","));
   const markers = await page.$$eval("#timeline .mk", (m) => m.length);
   if (lanes !== "Power,Enforcement,Changes,System,Messages" || markers < 5) throw new Error(`${lanes}, ${markers} markers`);
   return `${markers} markers`;
 });
 await check("event log has grouped rows", async () => {
+  await page.waitForSelector("#event-rows tr.grp", { timeout: 10000 });  // loads just after the graph
   const n = await page.$$eval("#event-rows tr.grp", (r) => r.length);
   if (!n) throw new Error("no grouped rows");
   return `${n} groups`;
