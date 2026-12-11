@@ -224,10 +224,13 @@ function renderFilters() {
     `<span><svg width="12" height="12" aria-hidden="true"><rect x="1" y="1" width="10" height="10" rx="3" style="fill:${css("--ev-message")}"/></svg>Message sent</span>`;
 }
 
+let historyRequest = 0;  // only the latest request may draw, so a slow older one can't overwrite a newer range
 async function refreshHistory() {
+  const mine = ++historyRequest;
   try {
     const q = state.zoom ? `start=${state.zoom.start}&end=${state.zoom.end}` : `range=${state.range}`;
     const h = await api("/api/history?" + q);
+    if (mine !== historyRequest) return;
     state.history = h;
     state.labels = h.event_labels;
     state.categories = h.event_categories;
