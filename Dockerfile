@@ -11,7 +11,7 @@ ARG GIT_TEST_ASSUME_DIFFERENT_OWNER=0
 RUN --mount=type=bind,target=/src \
     echo '{}' > /version.json; \
     if [ -d /src/.git ]; then \
-      g() { git -c core.fileMode=false --no-optional-locks -C /src "$@"; }; \
+      g() { git -c safe.directory=/src -c core.fileMode=false --no-optional-locks -C /src "$@"; }; \
       if commit=$(g log -1 --format=%H) && date=$(g log -1 --format=%cI) \
          && changes=$(g status --porcelain -- app pyproject.toml uv.lock .python-version Dockerfile); then \
         modified=false; [ -z "$changes" ] || modified=true; \
