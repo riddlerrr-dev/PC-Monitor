@@ -1,5 +1,6 @@
 **/__pycache__
 .env
+.env.test
 .github/
 .venv/
 _site/
@@ -8,4 +9,5 @@ demo-data/
 demo/
 node_modules/
 scripts/
+test-data/
 tests/

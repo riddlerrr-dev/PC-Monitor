@@ -64,7 +64,7 @@ Run the app against fake data without a PC: see "Preview with fake data" in the 
   `feat: messages row and log entries for sent messages`. The PR title becomes the squash commit.
 - Before opening a PR, everything CI runs must pass: ruff format and check, mypy, pytest, the time-zone tests,
   the demo build and smoke test. CI also builds the Docker image. These are required checks.
-- Never commit `.env`, `data/`, `demo-data/`, keys or real passwords.
+- Never commit `.env`, `.env.test`, `data/`, `demo-data/`, `test-data/`, keys or real passwords.
 - Anything that acts on the real PC is tried with `DRY_RUN=true` first.
 - There is deliberately **no LICENSE file** (all rights reserved by default). Don't add one; licensing is an open
   decision for the owner.
@@ -89,15 +89,19 @@ Planning happens with the owner outside this repo; the result is written into Gi
 ## Test setup (read before running anything on Windows)
 
 The machine running Claude Code is the owner's everyday PC and is **only for writing and building code**.
+[docs/testing.md](docs/testing.md) explains how the test laptop and test hub are set up, used and reset.
 
 - **Never install, register or run the PC Monitor service, tray app or installer on this machine**, and never create,
   change or demote Windows accounts here.
+- On this machine, Python packages (via uv), Node.js and Playwright's test browser may be used for the automated
+  checks. Install npm packages only inside the repo or a temporary folder, never in the home folder. Ask before
+  installing any other software.
 - **Test PC:** a spare Windows 11 laptop, reached with `ssh test-pc` (hostname to be confirmed by the owner). Copy
   builds there and run installs and tests over SSH. It has an admin account for this and a throwaway `TestChild`
   account, which is the only account that may be demoted, locked out or graduated. Ask the owner to make a restore
   point before the first install of a new build.
-- **Test hub:** a separate Docker instance on the owner's Docker box, on port **8081**, with its own `data/` folder
-  and its own ntfy topic, pointed only at the test PC.
+- **Test hub:** a separate Docker instance on the owner's Docker box (`docker-compose.test.yml`), on port **8081**,
+  with its own data folder (`test-data/`) and its own ntfy topic, pointed only at the test PC.
 - **Off-limits:** the real hub and the real child's PC. Never connect to, change or send commands or messages to
   them, even in dry-run mode.
 
