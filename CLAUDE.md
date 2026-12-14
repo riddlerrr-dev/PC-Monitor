@@ -115,6 +115,7 @@ app/policy.py    Pure scheduling rules returning a Decision; no I/O
 app/pc.py        WindowsPC (paramiko) behind the PCClient protocol; ARP check; message sending
 app/db.py        Database (SQLite, WAL); EVENT_TYPES, EVENT_CATEGORIES, SYSTEM_EVENTS
 app/config.py    Frozen Config dataclass from the environment
+app/version.py   The commit the image was built from (stamped by the Dockerfile); logs "Server updated"
 app/static/      Plain JavaScript, no build step: app.js, tz.js (PCTZ), timeline.js (PCTL), style.css
 demo/demo-api.js Pretend server for the GitHub Pages demo
 ```

@@ -35,6 +35,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     },
 }
 
+# Rows in the settings table that the app keeps for itself. get_settings() leaves them out, so they're never
+# sent to a browser or overwritten by saving settings.
+INTERNAL_KEYS = frozenset({"server_version"})
+
 # Event types and the labels shown for them in the UI
 EVENT_TYPES = {
     "power_on": "Turned on",
@@ -56,6 +60,7 @@ EVENT_TYPES = {
     "enforcement_on": "Enforcement resumed",
     "monitor_started": "Monitor started",
     "monitor_stalled": "Monitor not responding",
+    "server_updated": "Server updated",
     "message_sent": "Message sent",
 }
 
@@ -79,6 +84,7 @@ EVENT_CATEGORIES: dict[str, str] = {
     "shutdown_failed": "system",
     "monitor_started": "system",
     "monitor_stalled": "system",
+    "server_updated": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power",
@@ -155,7 +161,8 @@ class Database:
 
     def get_settings(self) -> dict[str, Any]:
         """Stored settings merged over the defaults (so new settings appear automatically)."""
-        stored = {r["key"]: json.loads(r["value"]) for r in self._all("SELECT key, value FROM settings")}
+        rows = self._all("SELECT key, value FROM settings")
+        stored = {r["key"]: json.loads(r["value"]) for r in rows if r["key"] not in INTERNAL_KEYS}
         out = copy.deepcopy(DEFAULT_SETTINGS)
         for k, v in stored.items():
             if isinstance(out.get(k), dict) and isinstance(v, dict):
@@ -163,6 +170,11 @@ class Database:
             else:
                 out[k] = v
         return out
+
+    def get_internal(self, key: str) -> Any:
+        """One of the INTERNAL_KEYS, or None if it hasn't been saved."""
+        row = self._one("SELECT value FROM settings WHERE key = ?", (key,))
+        return json.loads(row["value"]) if row else None
 
     def set_setting(self, key: str, value: Any) -> None:
         self._write(

@@ -27,11 +27,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import notify, policy
+from . import notify, policy, version
 from .config import Config
 from .db import EVENT_CATEGORIES, EVENT_TYPES, SYSTEM_EVENTS, Database
 from .monitor import Monitor
 from .pc import PCClient, WindowsPC
+from .version import Version
 
 log = logging.getLogger("pcmonitor")
 STATIC = Path(__file__).parent / "static"
@@ -77,6 +78,7 @@ class Services:
     db: Database
     pc: PCClient
     monitor: Monitor
+    build: Version | None = None  # None if this build's version isn't known
     limiter: LoginLimiter = field(default_factory=LoginLimiter)
 
     def now(self) -> datetime:
@@ -493,7 +495,7 @@ class ScheduleIn(BaseModel):
 
 
 @router.get("/settings")
-def get_settings(_: User, svc: Svc) -> dict[str, Any]:
+def get_settings(user: User, svc: Svc) -> dict[str, Any]:
     c, s = svc.config, svc.db.get_settings()
     for private in ("block", "extension", "runtime"):
         s.pop(private, None)
@@ -512,6 +514,9 @@ def get_settings(_: User, svc: Svc) -> dict[str, Any]:
         "host_key": host_key,
         "poll_seconds": c.poll_seconds,
     }
+    if user.is_admin:
+        v = svc.build
+        s["version"] = {"commit": v.commit, "date": v.date, "label": v.label} if v else None
     return s
 
 
@@ -633,6 +638,7 @@ def create_app(
     pc: PCClient | None = None,
     monitor: Monitor | None = None,
     run_monitor: bool = True,
+    build: Version | None = None,
 ) -> FastAPI:
     """Build the app. With no arguments everything comes from the environment (production);
     tests pass their own config, database, fake PC or monitor."""
@@ -640,13 +646,17 @@ def create_app(
     config = config or Config.from_env()
     db = db or Database(config.db_path)
     pc = pc or WindowsPC(config)
-    svc = Services(config, db, pc, monitor or Monitor(config, db, pc))
+    svc = Services(config, db, pc, monitor or Monitor(config, db, pc), build or version.load())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if svc.db.user_count() == 0 and config.admin_password:
             svc.db.create_user(config.admin_username, hash_pw(config.admin_password), True)
             log.info("created admin user %r from environment", config.admin_username)
+        try:  # before the monitor logs anything
+            version.record(svc.db, svc.build, int(svc.now().timestamp()))
+        except Exception:  # only a log entry: never worth stopping the server, and with it enforcement
+            log.warning("couldn't record the server version", exc_info=True)
         tasks = (
             [asyncio.create_task(svc.monitor.run()), asyncio.create_task(svc.monitor.watch())] if run_monitor else []
         )
