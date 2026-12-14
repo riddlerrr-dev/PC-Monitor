@@ -112,9 +112,16 @@ async function refreshStatus() {
   $("#status-label").textContent = s.online ? (s.ssh_ok ? "On" : s.ssh_port_open ? "On (SSH login failing)" : "On (can't reach SSH)") : "Off";
   $("#status-checked").textContent = s.checked_at ? "Checked " + ago(new Date(s.checked_at)) : "";
   $("#status-summary").textContent = s.summary || "";
+  if (s.monitor_stale) {
+    // The monitor has stopped checking: don't show its last answer as if it were current
+    dot.className = "status-dot nossh";
+    $("#status-label").textContent = "Monitor not responding" + (s.checked_at ? " – last checked " + ago(new Date(s.checked_at)) : "");
+    $("#status-checked").textContent = "";
+    $("#status-summary").textContent = "The PC isn't being checked, so the schedule isn't being enforced. Restarting the server should fix it.";
+  }
 
   const p = $("#pending");
-  if (s.pending_shutdown_at) {
+  if (s.pending_shutdown_at && !s.monitor_stale) {
     const at = new Date(s.pending_shutdown_at);
     p.hidden = false;
     p.textContent = at > Date.now() ? `Shutdown scheduled for ${fmtTime(at)}` : "Shutdown in progress…";

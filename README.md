@@ -226,6 +226,8 @@ The server checks the PC every 30 seconds (`POLL_SECONDS`).
 | On the network but SSH not answering for about 2 minutes | "On, but SSH not responding" alert, and an amber band on the graph |
 | SSH answers but logging in fails (key removed, account changed) | Same alert, saying the login failed. A real login is tested every 5 minutes (`AUTH_CHECK_SECONDS`) and whenever the PC comes on |
 | A shutdown command fails | Retried at the next check (30 seconds), with one alert per run of failures rather than one every time |
+| The PC switches off in the middle of a command | The command gives up after 30 seconds and counts as failed, so the next check carries on as normal |
+| The server stops checking the PC for a few minutes | One "Monitor not responding" alert (in the System row, so admins only). The dashboard says so instead of showing the last status as current, and Docker marks the container unhealthy. Restarting the server fixes it |
 | Blocked while the normal end-of-day timer is already counting down | The block takes over straight away with its own 60-second countdown, rather than waiting for the old timer |
 | PC restarted while the server was offline | Spotted from Windows' boot time when the server reconnects. The old timer record is dropped and warnings are scheduled again |
 | Enforcement paused while a shutdown is scheduled | The scheduled shutdown is cancelled. If SSH is down at that moment, the site warns you and keeps trying until it works. A manual **Shut down now** isn't cancelled |

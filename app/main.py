@@ -234,6 +234,7 @@ def status(_: User, svc: Svc) -> dict[str, Any]:
     s, tz, now = svc.db.get_settings(), svc.config.tz, svc.now()
     starting = {"pc_name": svc.config.pc_name, "online": False, "summary": "Starting up…", "problems": []}
     st = dict(svc.monitor.status) or starting
+    st["monitor_stale"] = svc.monitor.stale()  # the status above may be out of date
     st["block"] = s["block"] | {"effective": policy.block_active(now, s, tz)}
     st["extension"] = s["extension"]
     st["holiday"] = {
@@ -602,7 +603,11 @@ async def test_notification(_: User, svc: Svc) -> dict[str, bool]:
 
 
 @router.get("/health")
-def health() -> dict[str, bool]:
+def health(svc: Svc, response: Response) -> dict[str, bool]:
+    """Used by Docker's health check: unhealthy while the monitor has stopped checking the PC."""
+    if svc.monitor.stale():
+        response.status_code = 503
+        return {"ok": False}
     return {"ok": True}
 
 
@@ -642,9 +647,11 @@ def create_app(
         if svc.db.user_count() == 0 and config.admin_password:
             svc.db.create_user(config.admin_username, hash_pw(config.admin_password), True)
             log.info("created admin user %r from environment", config.admin_username)
-        task = asyncio.create_task(svc.monitor.run()) if run_monitor else None
+        tasks = (
+            [asyncio.create_task(svc.monitor.run()), asyncio.create_task(svc.monitor.watch())] if run_monitor else []
+        )
         yield
-        if task:
+        for task in tasks:
             task.cancel()
 
     app = FastAPI(title="PC Monitor", lifespan=lifespan, docs_url=None, redoc_url=None)

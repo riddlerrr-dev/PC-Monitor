@@ -26,6 +26,7 @@
     "enforcement_off": "Enforcement paused",
     "enforcement_on": "Enforcement resumed",
     "monitor_started": "Monitor started",
+    "monitor_stalled": "Monitor not responding",
     "message_sent": "Message sent"
   }/*END*/;
   const EVENT_CATEGORIES = /*EVENT_CATEGORIES*/{
@@ -45,6 +46,7 @@
     "ssh_restored": "system",
     "shutdown_failed": "system",
     "monitor_started": "system",
+    "monitor_stalled": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power"
@@ -90,7 +92,7 @@
       warnings: [15, 5, 1],
       grace_seconds: 60,
       enforcement_enabled: true,
-      notify: { ntfy_url: "", ntfy_token: "", events: ["power_on_outside", "ssh_unreachable", "shutdown_failed"] },
+      notify: { ntfy_url: "", ntfy_token: "", events: ["power_on_outside", "ssh_unreachable", "shutdown_failed", "monitor_stalled"] },
     },
     users: [
       { id: 1, username: "alex", is_admin: 1, created_at: nowS() - 90 * 86400 },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,9 @@ class FakePC(WindowsPC):
         return s["online"] and s["ssh"], s["online"]
 
     def run(self, *commands: str) -> tuple[bool, str]:
+        if self.w.state["hang"]:  # the PC went away mid-command: no answer until the test releases it
+            self.w.release.wait(10)
+            return True, "answered too late"
         if self.w.state["fail"]:
             return False, "SSHException: connection reset"
         self.w.cmds.extend(commands)
@@ -60,12 +64,13 @@ class FakePC(WindowsPC):
 class World:
     """One simulated PC and server. `monitor()` starts (or restarts) the server's monitor."""
 
-    def __init__(self, start: datetime, data_dir: Path = Path("/nonexistent")) -> None:
-        self.config = Config(data_dir=data_dir, pc_host="192.0.2.10", pc_ssh_user="test")
+    def __init__(self, start: datetime, data_dir: Path = Path("/nonexistent"), **config: Any) -> None:
+        self.config = Config(data_dir=data_dir, pc_host="192.0.2.10", pc_ssh_user="test", **config)
         self.clock = Clock(start)
         self.db = Database(":memory:")
-        self.state: dict[str, bool] = {"online": True, "ssh": True, "auth": True, "fail": False}
+        self.state: dict[str, bool] = {"online": True, "ssh": True, "auth": True, "fail": False, "hang": False}
         self.cmds: list[str] = []
+        self.release = threading.Event()  # lets a hanging command finish
         self.boot: Callable[[], float | None] = lambda: None
         self.pc = FakePC(self)
         for k in ("block", "extension", "holiday", "schedule", "warnings", "grace_seconds", "enforcement_enabled"):

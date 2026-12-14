@@ -129,6 +129,9 @@ demo/demo-api.js Pretend server for the GitHub Pages demo
   agent's language and folder are decided in issue #14 (`docs/decisions/0001-windows-agent.md`).
 - Routes that call `monitor.poke()` stay `async` (thread-safety). Blocking PC calls go through
   `asyncio.to_thread`.
+- **Every call to the PC or over the network must have a time limit.** One call that waits for ever froze the
+  monitor (issue #23). In the monitor, PC calls go through `Monitor._pc()` / `_command()`, which give up after
+  `pc_call_timeout`; a watchdog alerts admins and fails `/api/health` if checks stop finishing.
 - **CSRF:** state-changing requests need the header `X-Requested-With: pcmonitor`; the front end's `api()` adds it.
 - **SSH:** strict host-key checking (RejectPolicy) unless `SSH_TRUST_FIRST_USE=true`. Each command is sent
   separately so it works whether the PC's default shell is cmd.exe or PowerShell. A real login check (`whoami`)
