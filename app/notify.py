@@ -13,6 +13,7 @@ PRIORITY = {
     "power_on_outside": "high",
     "ssh_unreachable": "high",
     "shutdown_failed": "high",
+    "monitor_stalled": "high",
 }
 
 

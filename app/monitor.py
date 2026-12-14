@@ -8,12 +8,12 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import date, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from . import notify, policy
 from .config import Config
 from .db import EVENT_TYPES, Database
-from .pc import PCClient
+from .pc import PCClient, Result
 from .policy import Decision
 from .state import ConnectionHealth, EnforcementSession, Reason
 
@@ -21,6 +21,12 @@ log = logging.getLogger("pcmonitor.monitor")
 
 Clock = Callable[[], datetime]
 Settings = dict[str, Any]
+T = TypeVar("T")
+
+# A check makes up to five PC calls (check, login, boot time, cancel, shutdown), each allowed up to
+# `pc_call_timeout`, plus phone notifications. The watchdog waits at least this many PC-call time
+# limits, so a slow but healthy check never sets it off.
+WATCHDOG_MIN_CALLS = 6
 
 
 def _mins(seconds: float) -> str:
@@ -49,6 +55,8 @@ class Monitor:
         self.lock = asyncio.Lock()
         self._wake = asyncio.Event()
         self._saved = ""
+        self.last_check = self._ts()  # when a check last finished; starting up counts as one
+        self._stall_alerted = False
 
     # ---------- helpers ----------
 
@@ -57,6 +65,19 @@ class Monitor:
 
     def _hm(self, dt: datetime) -> str:
         return dt.astimezone(self.config.tz).strftime("%H:%M")
+
+    async def _pc(self, fn: Callable[..., T], *args: Any) -> T:
+        """Call the PC in a worker thread, giving up after `pc_call_timeout` (raises TimeoutError).
+        WindowsPC has its own time limits; this is the backstop that keeps the loop going."""
+        return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=self.config.pc_call_timeout)
+
+    async def _command(self, fn: Callable[..., Result], *args: Any) -> Result:
+        """A PC command that counts as failed if it takes too long."""
+        try:
+            return await self._pc(fn, *args)
+        except TimeoutError:
+            log.warning("%s gave no answer within %ss", getattr(fn, "__name__", "PC call"), self.config.pc_call_timeout)
+            return False, f"no answer within {self.config.pc_call_timeout:g} seconds"
 
     def poke(self) -> None:
         """Re-check straight away (after settings change)."""
@@ -95,7 +116,7 @@ class Monitor:
         p = self.session.pending
         if p is None or (keep_manual and p.is_manual):
             return True
-        ok, out = await asyncio.to_thread(self.pc.run, "shutdown /a")
+        ok, out = await self._command(self.pc.run, "shutdown /a")
         if not ok:
             await self._failed(settings, f"Couldn't cancel the pending shutdown, will keep trying: {out}")
             return False
@@ -108,7 +129,10 @@ class Monitor:
         offline), Windows' timer is gone: forget it and start fresh."""
         if not (self.session.pending and self.session.pending.set_at):
             return
-        booted = await asyncio.to_thread(self.pc.boot_time)
+        try:
+            booted = await self._pc(self.pc.boot_time)
+        except TimeoutError:
+            return  # try again at the next login check
         if booted and self.session.predates_boot(booted):
             self._new_session()
             self.health.login_ok = True  # we just logged in successfully
@@ -154,10 +178,10 @@ class Monitor:
         settings = self._expire(now, self.db.get_settings())
         health = self.health
 
-        port_open, arp_ok = await asyncio.to_thread(self.pc.check)
+        port_open, arp_ok = await self._pc(self.pc.check)  # a timeout here fails this check
         online = port_open or arp_ok
         if health.needs_login_check(port_open, self._ts(), self.config.auth_check_seconds):
-            ok, detail = await asyncio.to_thread(self.pc.verify)
+            ok, detail = await self._command(self.pc.verify)
             health.login_checked(ok, detail, self._ts())
             if ok:
                 await self._check_reboot()
@@ -180,6 +204,41 @@ class Monitor:
 
         self._save_session()
         self._update_status(now, settings, result)
+        self.last_check = self._ts()
+
+    # ---------- watchdog ----------
+
+    @property
+    def stall_after(self) -> float:
+        """Seconds without a finished check before the monitor counts as not responding."""
+        c = self.config
+        return max(3 * c.poll_seconds, WATCHDOG_MIN_CALLS * c.pc_call_timeout)
+
+    def stale(self) -> bool:
+        return self._ts() - self.last_check > self.stall_after
+
+    async def watch(self) -> None:
+        """Runs beside run(): alerts once if checks stop finishing (issue #23)."""
+        while True:
+            await asyncio.sleep(self.config.poll_seconds)
+            try:
+                await self.check_stalled()
+            except Exception:
+                log.exception("watchdog failed")
+
+    async def check_stalled(self) -> None:
+        if not self.stale():
+            self._stall_alerted = False  # checks are finishing again: a later stall alerts again
+            return
+        if self._stall_alerted:
+            return
+        self._stall_alerted = True
+        since = self._ts() - self.last_check
+        msg = (
+            f"The monitor hasn't finished a check of the PC for {_mins(since)}, so the schedule isn't being "
+            "enforced. Restarting the server should fix it."
+        )
+        await self.event(self.db.get_settings(), "monitor_stalled", msg)
 
     async def _power_transition(
         self, prev: bool | None, online: bool, now: datetime, settings: Settings, result: Decision
@@ -242,7 +301,7 @@ class Monitor:
         if not covered - s.warnings_sent_for(deadline):
             return
         msg = f"This PC will shut down in {_mins(seconds_left)} (at {self._hm(deadline)}). Save your work now."
-        ok, out = await asyncio.to_thread(self.pc.schedule_shutdown, int(seconds_left), msg)
+        ok, out = await self._command(self.pc.schedule_shutdown, int(seconds_left), msg)
         if ok:
             s.warning_sent(deadline, covered, self._ts())  # marked sent only once it really went
             sent = f"{_mins(seconds_left)} warning sent (shutdown at {self._hm(deadline)})"
@@ -260,7 +319,7 @@ class Monitor:
 
         why = "This PC is blocked right now." if reason == "blocked" else "It's outside the allowed hours."
         msg = f"{why} Shutting down in {secs} seconds. Save your work." if secs else f"{why} Shutting down now."
-        ok, out = await asyncio.to_thread(self.pc.schedule_shutdown, secs, msg)
+        ok, out = await self._command(self.pc.schedule_shutdown, secs, msg)
         if ok:
             # Only a shutdown that was really sent counts. After a failure the next check retries.
             s.shutdown_sent(reason, secs, self._ts())
@@ -279,7 +338,7 @@ class Monitor:
                 if seconds
                 else "This PC is being shut down now."
             )
-            ok, out = await asyncio.to_thread(self.pc.schedule_shutdown, seconds, msg)
+            ok, out = await self._command(self.pc.schedule_shutdown, seconds, msg)
             if ok:
                 self.session.shutdown_sent("manual", seconds, self._ts())
                 self.db.add_event("shutdown_sent", f"Manual shutdown{f' in {seconds}s' if seconds else ''}", user)

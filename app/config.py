@@ -42,6 +42,9 @@ class Config:
     # On: accept whatever key answers the first time and save it (trust on first use).
     ssh_trust_first_use: bool = False
     dry_run: bool = False  # log commands instead of running them over SSH
+    # Time limits, so a PC that disappears mid-command can't freeze the monitor (issue #23).
+    ssh_command_timeout: float = 30.0  # one SSH call, connecting included, gives up after this
+    pc_call_timeout: float = 40.0  # the monitor stops waiting for any PC call after this (a backstop)
 
     # Web
     cookie_secure: bool = False  # set true if served over HTTPS

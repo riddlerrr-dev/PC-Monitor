@@ -31,7 +31,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "notify": {
         "ntfy_url": "",  # e.g. https://ntfy.sh/some-long-random-topic
         "ntfy_token": "",
-        "events": ["power_on_outside", "ssh_unreachable", "shutdown_failed"],
+        "events": ["power_on_outside", "ssh_unreachable", "shutdown_failed", "monitor_stalled"],
     },
 }
 
@@ -55,6 +55,7 @@ EVENT_TYPES = {
     "enforcement_off": "Enforcement paused",
     "enforcement_on": "Enforcement resumed",
     "monitor_started": "Monitor started",
+    "monitor_stalled": "Monitor not responding",
     "message_sent": "Message sent",
 }
 
@@ -77,6 +78,7 @@ EVENT_CATEGORIES: dict[str, str] = {
     "ssh_restored": "system",
     "shutdown_failed": "system",
     "monitor_started": "system",
+    "monitor_stalled": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power",

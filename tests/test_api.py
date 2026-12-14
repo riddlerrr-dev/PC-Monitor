@@ -150,6 +150,17 @@ def test_static_pages(client):
     assert client.get("/api/health").json() == {"ok": True}
 
 
+def test_stalled_monitor_shows_in_status_and_health(admin):
+    monitor = admin.app.state.services.monitor
+    assert admin.get("/api/status").json()["monitor_stale"] is False
+    monitor.last_check -= monitor.stall_after + 1
+    assert admin.get("/api/status").json()["monitor_stale"] is True
+    r = admin.get("/api/health")
+    assert r.status_code == 503 and r.json() == {"ok": False}
+    admin.post("/api/logout", headers=H)
+    assert admin.get("/api/health").status_code == 503  # Docker's check doesn't sign in
+
+
 # ---------- zoom windows and admin-only system events ----------
 
 

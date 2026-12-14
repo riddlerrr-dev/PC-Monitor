@@ -9,6 +9,7 @@ import re
 import shutil
 import socket
 import subprocess
+import time
 from typing import Any, Protocol
 
 import paramiko
@@ -83,6 +84,17 @@ def encoded_powershell(script: str) -> str:
     return base64.b64encode(script.encode("utf-16-le")).decode()
 
 
+def wait_for_exit(channel: Any, deadline: float) -> int:
+    """Wait for a command to finish, but no later than `deadline` (a time.monotonic() value).
+    paramiko's recv_exit_status() waits forever, which froze the monitor when the PC switched off
+    in the middle of a command without closing the connection."""
+    while not channel.exit_status_ready():
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        time.sleep(0.1)
+    return int(channel.recv_exit_status())
+
+
 def clean_message(msg: str) -> str:
     """Keep a message safe inside cmd.exe double quotes."""
     return re.sub(r"[^A-Za-z0-9 .,:!?()'/-]", "", msg)[:200]
@@ -145,8 +157,10 @@ class WindowsPC:
     def run(self, *commands: str) -> Result:
         """Run one or more commands over a single SSH connection. Each is sent separately, so
         this works whether the PC's OpenSSH default shell is cmd.exe or PowerShell.
-        Only the last command's exit code counts."""
+        Only the last command's exit code counts. The whole call, connecting included, gives up after
+        `ssh_command_timeout` seconds."""
         c = self.config
+        deadline = time.monotonic() + c.ssh_command_timeout
         if c.dry_run:
             for cmd in commands:
                 log.info("DRY RUN, would run: %s", cmd)
@@ -177,14 +191,22 @@ class WindowsPC:
             else:
                 kwargs["key_filename"] = c.key_path
             client.connect(**kwargs)
+            transport = client.get_transport()
+            if transport:
+                transport.set_keepalive(5)  # so a connection to a PC that has gone away is noticed
             if c.ssh_trust_first_use:
                 client.save_host_keys(str(c.known_hosts_path))
             code, out = 0, ""
             for command in commands:
-                _, stdout, stderr = client.exec_command(command, timeout=20)
-                code = stdout.channel.recv_exit_status()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                _, stdout, stderr = client.exec_command(command, timeout=remaining)
+                code = wait_for_exit(stdout.channel, deadline)
                 out = (stdout.read() + stderr.read()).decode(errors="replace").strip()
             return code == 0, out or f"exit {code}"
+        except TimeoutError:
+            return False, f"no answer within {c.ssh_command_timeout:g} seconds (the PC may have switched off)"
         except paramiko.BadHostKeyException:
             return False, "the PC's SSH host key has CHANGED. Something else may be answering at that address"
         except paramiko.SSHException as e:
