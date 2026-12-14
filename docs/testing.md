@@ -6,12 +6,12 @@ everyday development PC, the real hub or the real child's PC.
 | Part | What it is |
 |---|---|
 | Development PC | Where code is written and built. Reaches the laptop with `ssh test-pc`. Nothing of PC Monitor is installed on it |
-| Test laptop | A spare Windows 11 laptop with a `TestAdmin` account and a throwaway `TestChild` account |
+| Test laptop | A spare Windows 11 laptop named `pc-monitor-test`, with an `Admin` account and a throwaway `Child` account |
 | Test hub | A second PC Monitor in Docker on the Docker machine, on port **8081**, managing only the test laptop |
 
 ## Safety rules
 
-- `TestChild` is the only account that may be demoted, locked out or graduated.
+- `Child` is the only account that may be demoted, locked out or graduated.
 - Make a restore point before the first install of each new build.
 - The test hub's settings contain only the test laptop's address, and it has its own SSH key and ntfy topic.
 - Don't keep anything on the laptop that you'd mind losing.
@@ -37,24 +37,25 @@ features.
 
 ### Accounts
 
-Sign in with a **local** administrator account called `TestAdmin`, with a password you don't use anywhere else.
-Then, in PowerShell as administrator, create the child account as a standard user:
+Name the laptop `pc-monitor-test` (**Settings → System → About → Rename this PC**). Sign in with a **local**
+administrator account called `Admin`, with a password you don't use anywhere else. Then, in PowerShell as
+administrator, create the child account as a standard user:
 
 ```powershell
-$password = Read-Host -AsSecureString "Password for TestChild"
-New-LocalUser -Name TestChild -Password $password
-Add-LocalGroupMember -SID S-1-5-32-545 -Member TestChild    # Users
+$password = Read-Host -AsSecureString "Password for Child"
+New-LocalUser -Name Child -Password $password
+Add-LocalGroupMember -SID S-1-5-32-545 -Member Child    # Users
 ```
 
-Sign in as `TestChild` once, so Windows creates the profile. Some tests need `TestChild` to **start** as an
+Sign in as `Child` once, so Windows creates the profile. Some tests need `Child` to **start** as an
 administrator (for example, to check that the installer demotes it):
 
 ```powershell
-Add-LocalGroupMember -SID S-1-5-32-544 -Member TestChild    # make TestChild an administrator
-Remove-LocalGroupMember -SID S-1-5-32-544 -Member TestChild # make TestChild a standard user again
+Add-LocalGroupMember -SID S-1-5-32-544 -Member Child    # make Child an administrator
+Remove-LocalGroupMember -SID S-1-5-32-544 -Member Child # make Child a standard user again
 ```
 
-A change of account type takes effect the next time `TestChild` signs in.
+A change of account type takes effect the next time `Child` signs in.
 
 ### OpenSSH Server
 
@@ -81,14 +82,14 @@ Get-Content $HOME\.ssh\pc_monitor_test.pub
 folder, so that trying out a branch never changes what the real hub is built from:
 
 ```bash
-git clone https://github.com/riddlerrr-dev/PC-Monitor.git pc-monitor-test
-cd pc-monitor-test
+git clone https://github.com/riddlerrr-dev/PC-Monitor.git PC-Monitor-TEST
+cd PC-Monitor-TEST
 mkdir -p test-data/ssh
 ssh-keygen -t ed25519 -f test-data/ssh/id_ed25519 -N "" -C pc-monitor-test-hub
 cat test-data/ssh/id_ed25519.pub
 ```
 
-**On the laptop**, in PowerShell as administrator, add both printed lines. `TestAdmin` is an administrator, so
+**On the laptop**, in PowerShell as administrator, add both printed lines. `Admin` is an administrator, so
 Windows reads its keys from this file only:
 
 ```powershell
@@ -100,12 +101,13 @@ icacls.exe $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"
 
 ### `ssh test-pc` from the development PC
 
-Add this to `C:\Users\<you>\.ssh\config`, using the laptop's address:
+Add this to `C:\Users\<you>\.ssh\config` (a file named just `config`, not `config.txt`), using the laptop's
+address. Both `ssh test-pc` and `ssh pc-monitor-test` then work:
 
 ```
-Host test-pc
+Host test-pc pc-monitor-test
     HostName 192.168.1.60
-    User TestAdmin
+    User Admin
     IdentityFile ~/.ssh/pc_monitor_test
     IdentitiesOnly yes
 ```
@@ -122,7 +124,9 @@ Then connect from the development PC. Type `yes` only if the `SHA256:...` finger
 ssh test-pc whoami
 ```
 
-It should print the laptop's name followed by `\testadmin`, without asking for a password.
+It should print `pc-monitor-test\admin` without asking for a password. If it asks for a password, run
+`ssh -v test-pc whoami`: it should say `Offering public key: ...pc_monitor_test`. If it tries only the default key
+names (`id_rsa`, `id_ed25519` and so on), the `config` entry isn't being used.
 
 Once that works, turn password logins off. On the laptop, open `C:\ProgramData\ssh\sshd_config` in Notepad as
 administrator, add `PasswordAuthentication no` as the **first line**, save, and run `Restart-Service sshd`. Check
@@ -135,14 +139,14 @@ then press **Create**. Name it "Clean test laptop".
 
 ## 2. Set up the test hub
 
-On the Docker machine, in the `pc-monitor-test` folder:
+On the Docker machine, in the `PC-Monitor-TEST` folder:
 
 ```bash
 cp .env.test.example .env.test
 nano .env.test                                   # set PC_HOST to the laptop's IP address
 ssh-keyscan -t ed25519 192.168.1.60 > test-data/known_hosts
 ssh-keygen -lf test-data/known_hosts             # must match the laptop's fingerprint from above
-ssh -i test-data/ssh/id_ed25519 -o UserKnownHostsFile=test-data/known_hosts TestAdmin@192.168.1.60 whoami
+ssh -i test-data/ssh/id_ed25519 -o UserKnownHostsFile=test-data/known_hosts Admin@192.168.1.60 whoami
 docker compose -f docker-compose.test.yml up -d --build
 ```
 
@@ -152,9 +156,10 @@ Then open `http://<docker-machine-ip>:8081`, create the admin account, and:
 
 1. In **Settings → Phone notifications**, use a new ntfy topic, different from the real one, such as
    `https://ntfy.sh/pcmonitor-test-` followed by a long random string. Press **Send test notification**.
-2. With `DRY_RUN=true`, the hub only logs what it would send, so it doesn't test SSH. When you're ready, set
-   `DRY_RUN=false` in `.env.test`, run the `up` command again, and check **Settings → Connection** shows the host
-   key as "saved" and the status card says SSH is working.
+2. With `DRY_RUN=true`, the hub only logs what it would send, so it doesn't test SSH. Before you turn it off,
+   set the test hub's schedule to allow the whole day (or turn enforcement off), or it may shut the laptop down
+   straight away. Then set `DRY_RUN=false` in `.env.test`, run the `up` command again, and check
+   **Settings → Connection** shows the host key as "saved" and the status card says SSH is working.
 
 Browsers share sign-ins between ports on the same machine, so signing in to one hub signs you out of the other. Use
 a private window or a second browser profile for the test hub.
@@ -190,7 +195,7 @@ scp -r <build folder> test-pc:C:/PCMonitorBuilds/
 
 Ask for a restore point before installing a new build for the first time. Installs and checks are run over
 `ssh test-pc`. Anything that appears on screen, such as a warning or a message, has to be watched on the laptop
-while signed in as `TestChild`.
+while signed in as `Child`.
 
 The hub can really shut the laptop down, which ends any SSH session. Be ready to switch it on again by hand.
 
@@ -212,8 +217,8 @@ docker compose -f docker-compose.test.yml up -d --build
 1. Once there is an agent to install (issue #16 onwards): uninstall it, and check `C:\ProgramData\PCMonitor` has
    gone.
 2. Remove any accounts a test created, such as a **Parent** account (**Settings → Accounts → Other users**). Never
-   remove `TestAdmin`.
-3. Put `TestChild` back to standard or administrator with the commands under [Accounts](#accounts). If the account
+   remove `Admin`.
+3. Put `Child` back to standard or administrator with the commands under [Accounts](#accounts). If the account
    is in a bad state, delete it in Settings and create it again.
 4. If it's still not right, run `rstrui.exe` and go back to a restore point. A restore point covers Windows and
    installed programs, not personal files. Check `ssh test-pc whoami` afterwards.
