@@ -27,6 +27,7 @@
     "enforcement_on": "Enforcement resumed",
     "monitor_started": "Monitor started",
     "monitor_stalled": "Monitor not responding",
+    "server_updated": "Server updated",
     "message_sent": "Message sent"
   }/*END*/;
   const EVENT_CATEGORIES = /*EVENT_CATEGORIES*/{
@@ -47,6 +48,7 @@
     "shutdown_failed": "system",
     "monitor_started": "system",
     "monitor_stalled": "system",
+    "server_updated": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power"
@@ -174,6 +176,7 @@
     // The server was off for a few hours one night
     const y4 = isoDay(4);
     db.spans.push([at(y4, 1), at(y4, 6), "unknown"]);
+    addEvent(at(y4, 6), "server_updated", "Updated from 8e03a98 to adf38f6");
     addEvent(at(y4, 6), "monitor_started", "Monitoring started. PC is off");
     db.spans.push([start90 - 365 * 86400, start90, "unknown"]);  // before the monitor existed
     // Nothing from the future: today's made-up evening stops at the current time
@@ -374,7 +377,8 @@
       case "GET /settings": {
         const s = JSON.parse(JSON.stringify(db.settings));
         delete s.block; delete s.extension;
-        return [200, { ...s, event_labels: EVENT_TYPES, timezone: TZNAME,
+        const version = { commit: "adf38f608e17abd0f2733b1e4cb83eff2a1ac2f2", date: "2026-12-14T04:31:04Z", label: "adf38f6" };
+        return [200, { ...s, ...(user()?.is_admin && { version }), event_labels: EVENT_TYPES, timezone: TZNAME,
           pc: { name: "Gaming PC", host: "192.168.1.50", user: "pcadmin", port: 22, arp: true, dry_run: false, host_key: "saved", poll_seconds: POLL } }];
       }
       case "PUT /schedule": {

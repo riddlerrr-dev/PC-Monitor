@@ -68,6 +68,11 @@ await check("schedule saves", async () => {
   await page.click('#schedule-form button[type="submit"]');
   await page.waitForFunction(() => document.querySelector("#sched-status").textContent.startsWith("Saved"));
 });
+await check("admin sees the running version in Settings", async () => {
+  await page.click('[data-tab="settings"]');
+  await page.waitForSelector('#version a[href*="/commit/"]');
+  return await page.textContent("#version");
+});
 await check("viewing as a parent hides the System row and Users tab", async () => {
   await page.click('[data-tab="overview"]');
   await page.click('.demo-banner [data-as="2"]');

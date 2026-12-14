@@ -75,7 +75,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -t pc-monitor:ci .
+      # The build argument makes git distrust the files' owner, so a missing safe.directory fails the next step
+      - run: docker build --build-arg GIT_TEST_ASSUME_DIFFERENT_OWNER=1 -t pc-monitor:ci .
+      - name: Image knows which commit it was built from
+        run: |
+          check() {
+            docker run --rm "$1" cat /srv/version.json | tee "$RUNNER_TEMP/version.json"
+            jq -e --arg commit "$(git rev-parse HEAD)" --argjson modified "$2" \
+              '.commit == $commit and .modified == $modified' "$RUNNER_TEMP/version.json"
+          }
+          check pc-monitor:ci false
+          echo "# changed" >> app/config.py
+          docker build -t pc-monitor:ci-modified .
+          check pc-monitor:ci-modified true
       - name: Container starts and answers
         run: |
           docker run -d --name pcm -p 8080:8080 -e DRY_RUN=true -e CHECK_ARP=false pc-monitor:ci

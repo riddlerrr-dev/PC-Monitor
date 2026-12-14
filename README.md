@@ -266,6 +266,7 @@ app/
   pc.py          SSH and network checks for the Windows PC
   db.py          SQLite storage
   config.py      Settings read from the environment
+  version.py     Which commit is running, and logging when it changes
   notify.py      Phone notifications via ntfy
   static/        Web UI (plain JavaScript, no build step): app.js, plus tz.js (dates) and timeline.js
                  (graph and event-log logic)
@@ -282,7 +283,11 @@ That's what lets the tests drive a whole simulated evening with a fake PC and a 
 
 To back up, copy the `data/` folder.
 
-To update, replace the files and run `docker compose up -d --build`.
+To update, run `git pull && docker compose up -d --build`. When a new version starts for the first time, the event
+log shows **Server updated** with the old and new commit (in the System row, so admins only), and the bottom of
+**Settings** shows which version is running. "(modified)" means it was built with changes that weren't committed.
+If you downloaded the files as a ZIP instead of using Git, updating still works, but the version shows as unknown
+and no update is logged.
 
 **Preview with fake data (no PC needed):**
 

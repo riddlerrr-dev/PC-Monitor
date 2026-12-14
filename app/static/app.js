@@ -636,7 +636,7 @@ async function loadSettings() {
   $("#enforce").checked = s.enforcement_enabled;
   $("#ntfy-url").value = s.notify.ntfy_url || "";
   $("#ntfy-token").value = s.notify.ntfy_token || "";
-  const skip = new Set(["monitor_started", "settings_changed", "message_sent"]);
+  const skip = new Set(["monitor_started", "server_updated", "settings_changed", "message_sent"]);
   $("#notify-events").innerHTML = Object.entries(s.event_labels).filter(([k]) => !skip.has(k)).map(([k, v]) =>
     `<label><input type="checkbox" value="${k}" ${s.notify.events.includes(k) ? "checked" : ""}> ${esc(v)}</label>`).join("");
   const p = s.pc;
@@ -645,6 +645,15 @@ async function loadSettings() {
     ["Checks every", p.poll_seconds + " seconds"], ["ARP check (detects SSH being turned off)", p.arp ? "On" : "Off"],
     ["SSH host key", p.host_key], ["Time zone", s.timezone + " (all times on this site)"], ["Dry run", p.dry_run ? "Yes, commands are only logged" : "No"],
   ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  showVersion(s.version);
+}
+// Only admins are sent a version; null means this build doesn't know which it is
+function showVersion(v) {
+  $("#version").hidden = v === undefined;
+  if (!v) return ($("#version").textContent = "Version unknown");
+  const day = fmt({ day: "numeric", month: "short", year: "numeric" }).format(new Date(v.date));
+  const url = "https://github.com/riddlerrr-dev/PC-Monitor/commit/" + encodeURIComponent(v.commit);
+  $("#version").innerHTML = `Version <a href="${url}" target="_blank" rel="noopener">${esc(v.label)}</a> (${esc(day)})`;
 }
 function holidayUi() {
   const on = $("#hol-enabled").checked;
