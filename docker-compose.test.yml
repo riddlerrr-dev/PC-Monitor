@@ -1,0 +1,22 @@
+# The test hub: a second copy of PC Monitor on port 8081, pointed only at the test laptop.
+# See docs/testing.md. Always name this file:  docker compose -f docker-compose.test.yml up -d --build
+#
+# This is a complete file on purpose, not an override of docker-compose.yml. Compose adds env_file lists
+# together, so an override would also hand the real .env (and the real PC's address) to the test hub.
+
+name: pc-monitor-test
+
+services:
+  pc-monitor:
+    build: .
+    container_name: pc-monitor-test
+    restart: unless-stopped
+    env_file: .env.test
+    environment:
+      # Set here so that a copied env file can't put the test hub on the real hub's port.
+      PORT: "8081"
+    network_mode: host
+    cap_add:
+      - NET_RAW
+    volumes:
+      - ./test-data:/data
