@@ -5,11 +5,35 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1a1a19">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PC Monitor">
 <title>PC Monitor</title>
 <link rel="stylesheet" href="/static/style.css">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='5' width='26' height='17' rx='3' fill='%232a78d6'/><rect x='12' y='24' width='8' height='3' rx='1' fill='%232a78d6'/></svg>">
+<link rel="icon" type="image/svg+xml" href="/static/icons/favicon.svg">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
 </head>
 <body>
+
+<!-- One sticky block, so a test hub's banner stays in view above the header -->
+<div class="top">
+<!-- test-banner -->
+  <header class="topbar" id="topbar" hidden>
+    <div class="brand">
+      <img class="logo" src="/static/icons/favicon.svg" alt="">
+      <div>
+        <div class="title">PC Monitor</div>
+        <div class="subtitle" id="pc-name">—</div>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="schedule">Schedule</button>
+      <button data-tab="settings">Settings</button>
+      <button data-tab="users" data-admin hidden>Users</button>
+    </nav>
+    <div class="who"><span id="who-name"></span> <button class="link" id="logout">Sign out</button></div>
+  </header>
+</div>
 
 <!-- ============ LOGIN ============ -->
 <main id="login-view" class="auth" hidden>
@@ -26,22 +50,6 @@
 
 <!-- ============ APP ============ -->
 <div id="app-view" hidden>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
-      <div>
-        <div class="title">PC Monitor</div>
-        <div class="subtitle" id="pc-name">—</div>
-      </div>
-    </div>
-    <nav class="tabs" role="tablist">
-      <button data-tab="overview" class="active">Overview</button>
-      <button data-tab="schedule">Schedule</button>
-      <button data-tab="settings">Settings</button>
-      <button data-tab="users" data-admin hidden>Users</button>
-    </nav>
-    <div class="who"><span id="who-name"></span> <button class="link" id="logout">Sign out</button></div>
-  </header>
 
   <!-- ---------- OVERVIEW ---------- -->
   <section id="tab-overview" class="tab">

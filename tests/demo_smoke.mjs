@@ -28,6 +28,21 @@ await check("opens signed in, with the demo banner", async () => {
   await page.waitForSelector("#app-view:not([hidden])", { timeout: 10000 });
   await page.waitForSelector(".demo-banner");
 });
+await check("normal logo, title and home-screen icons, with no TEST banner", async () => {
+  const title = await page.title();
+  if (title !== "PC Monitor (demo)") throw new Error(`title: ${title}`);
+  if (await page.$(".test-banner")) throw new Error("TEST banner shown");
+  await page.waitForFunction(() => document.querySelector("img.logo").naturalWidth > 0);
+  // Fetched from the page, so a wrong relative path shows up under /PC-Monitor/
+  return await page.evaluate(async () => {
+    const link = document.querySelector('link[rel="manifest"]').href;
+    const manifest = await (await fetch(link)).json();
+    const icons = [...document.querySelectorAll('link[rel$="icon"]')].map((l) => l.href)
+      .concat(manifest.icons.map((i) => new URL(i.src, link).href));
+    for (const src of icons) if (!(await fetch(src)).ok) throw new Error(`missing ${src}`);
+    return `${manifest.name}, ${icons.length} icons`;
+  });
+});
 await check("status card shows the PC", async () => {
   await page.waitForFunction(() => /^(On|Off)/.test(document.querySelector("#status-label").textContent), null, { timeout: 10000 });
   return `${await page.textContent("#status-label")} · ${await page.textContent("#status-summary")}`;

@@ -64,6 +64,7 @@ function hoursLabel(h) {
 // ---------- auth ----------
 function showLogin(needsSetup = false) {
   $("#app-view").hidden = true;
+  $("#topbar").hidden = true;
   $("#login-view").hidden = false;
   $("#setup-confirm").hidden = !needsSetup;
   $("#login-form").dataset.setup = needsSetup ? "1" : "";
@@ -758,6 +759,7 @@ async function boot() {
   state.me = me.user;
   $("#login-view").hidden = true;
   $("#app-view").hidden = false;
+  $("#topbar").hidden = false;
   $("#who-name").textContent = me.user.username;
   $$("[data-admin]").forEach((el) => (el.hidden = !me.user.is_admin));
   loadLanePrefs();

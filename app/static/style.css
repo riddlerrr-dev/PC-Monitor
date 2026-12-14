@@ -64,8 +64,15 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 [hidden] { display: none !important; }
 
 /* ---------- layout ---------- */
+.top { position: sticky; top: 0; z-index: 10; }
+/* Test hubs only (INSTANCE_LABEL). The text sits on solid yellow, between two strips of tape. */
+.test-banner { background: #fab219; color: #000; padding-top: env(safe-area-inset-top); text-align: center; font-weight: 700; }
+.test-banner p { margin: 0; padding: 5px max(12px, env(safe-area-inset-right)) 5px max(12px, env(safe-area-inset-left));
+  overflow-wrap: anywhere; }
+.test-banner::before, .test-banner::after {
+  content: ""; display: block; height: 6px; background: repeating-linear-gradient(-45deg, #000 0 8px, #fab219 8px 16px);
+}
 .topbar {
-  position: sticky; top: 0; z-index: 10;
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 10px max(16px, env(safe-area-inset-left));
   background: color-mix(in srgb, var(--surface) 88%, transparent);
@@ -73,8 +80,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
   border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; }
-.logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent);
-  mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='5' width='26' height='17' rx='3'/><rect x='12' y='24' width='8' height='3' rx='1'/></svg>") center/80% no-repeat; }
+.logo { width: 30px; height: 30px; display: block; }
 .title { font-weight: 650; }
 .subtitle { font-size: .8rem; color: var(--muted); }
 .tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 3px; border-radius: 10px; margin-left: auto; }
@@ -143,6 +149,9 @@ legend { font-size: .9rem; color: var(--text-2); padding: 0 4px; }
 
 /* ---------- auth ---------- */
 .auth { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+/* With a banner above it, the sign-in screen fills the rest of the page rather than adding a scrollbar */
+body:has(.test-banner):has(#login-view:not([hidden])) { display: flex; flex-direction: column; min-height: 100vh; }
+body:has(.test-banner) .auth { flex: 1; min-height: 0; }
 .auth-card { width: min(380px, 100%); display: grid; gap: 2px; }
 .auth-card .btn { margin-top: 10px; }
 

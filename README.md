@@ -196,6 +196,10 @@ Open `http://<docker-machine-ip>:8080` and sign in with the admin details from `
 4. Turn Enforcement on. Give extra time, wait for a warning, and check the notice appears on the PC. Then press **Block** and check it shuts down within about a minute.
 5. Stop the server, restart the PC, then start the server again. The log should say the PC was restarted and the warnings were scheduled again.
 
+**On your phone:** open the site, then use **Share → Add to Home Screen** (iPhone) or **Add to Home screen** (Android) to get a PC Monitor icon. If you already had a bookmark, delete it and add it again to get the new icon.
+
+**Running a second copy**, such as a test hub? Set `INSTANCE_LABEL` (for example `TEST`, up to 20 characters) in its settings. Every page then has a yellow "TEST hub, not the real one" banner, the title and home-screen name start with the label, and the icons have yellow tape across them. Leave it empty on your real hub.
+
 The compose file uses `network_mode: host` so the ARP check can see the PC on your network. If port 8080 is already used on that machine, change `PORT` in `.env`.
 
 ## 3. Phone notifications (ntfy)
@@ -266,14 +270,16 @@ app/
   pc.py          SSH and network checks for the Windows PC
   db.py          SQLite storage
   config.py      Settings read from the environment
+  branding.py    Labels a hub that isn't the real one (INSTANCE_LABEL)
   version.py     Which commit is running, and logging when it changes
   notify.py      Phone notifications via ntfy
   static/        Web UI (plain JavaScript, no build step): app.js, plus tz.js (dates) and timeline.js
-                 (graph and event-log logic)
+                 (graph and event-log logic); icons/ and manifest.webmanifest for home-screen bookmarks
 demo/            demo-api.js: a pretend server that runs in the browser, for the GitHub Pages demo
 tests/           Python tests with a fake PC and clock; Node tests for dates and the graph; a browser
                  check of the demo
-scripts/         seed_demo.py fills a throwaway database with made-up history; build_demo.py builds the demo
+scripts/         seed_demo.py fills a throwaway database with made-up history; build_demo.py builds the demo;
+                 make_icons.py makes the PNG icons from the SVG logos
 data/            Created on first run: pcmonitor.db (history, settings, accounts), SSH key, secret key
 ```
 

@@ -22,7 +22,8 @@ DEMO = ROOT / "demo"
 def build(out: Path) -> Path:
     if out.exists():
         shutil.rmtree(out)
-    shutil.copytree(STATIC, out / "static", ignore=shutil.ignore_patterns("index.html"))
+    shutil.copytree(STATIC, out / "static", ignore=shutil.ignore_patterns("index.html", "manifest.webmanifest"))
+    shutil.copy2(STATIC / "manifest.webmanifest", out / "manifest.webmanifest")  # next to index.html, as on the hub
     shutil.copy2(DEMO / "demo-api.js", out / "static" / "demo-api.js")
 
     html = (STATIC / "index.html").read_text(encoding="utf-8")
