@@ -653,7 +653,10 @@ def create_app(
         if svc.db.user_count() == 0 and config.admin_password:
             svc.db.create_user(config.admin_username, hash_pw(config.admin_password), True)
             log.info("created admin user %r from environment", config.admin_username)
-        version.record(svc.db, svc.build, int(svc.now().timestamp()))  # before the monitor logs anything
+        try:  # before the monitor logs anything
+            version.record(svc.db, svc.build, int(svc.now().timestamp()))
+        except Exception:  # only a log entry: never worth stopping the server, and with it enforcement
+            log.warning("couldn't record the server version", exc_info=True)
         tasks = (
             [asyncio.create_task(svc.monitor.run()), asyncio.create_task(svc.monitor.watch())] if run_monitor else []
         )

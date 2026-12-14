@@ -161,11 +161,10 @@ class Database:
 
     def get_settings(self) -> dict[str, Any]:
         """Stored settings merged over the defaults (so new settings appear automatically)."""
-        stored = {r["key"]: json.loads(r["value"]) for r in self._all("SELECT key, value FROM settings")}
+        rows = self._all("SELECT key, value FROM settings")
+        stored = {r["key"]: json.loads(r["value"]) for r in rows if r["key"] not in INTERNAL_KEYS}
         out = copy.deepcopy(DEFAULT_SETTINGS)
         for k, v in stored.items():
-            if k in INTERNAL_KEYS:
-                continue
             if isinstance(out.get(k), dict) and isinstance(v, dict):
                 out[k].update(v)
             else:

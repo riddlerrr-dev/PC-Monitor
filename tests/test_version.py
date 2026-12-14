@@ -1,5 +1,7 @@
 """The "Server updated" event, and who gets to see which version is running."""
 
+import sqlite3
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -53,6 +55,25 @@ def test_unknown_version_keeps_the_last_known_one(tmp_path):
     assert updates(db) == []
     start(tmp_path, db, NEW)
     assert updates(db) == ["Updated from 5a4bc34 to 3fb88e8"]
+
+
+@pytest.mark.parametrize("saved", ["not json", '"3fb88e8"', "[]", '{"commit": "5a4bc34"}'])
+def test_malformed_saved_version_is_replaced_without_an_event(tmp_path, saved):
+    db = Database(":memory:")
+    db._write("INSERT INTO settings(key, value) VALUES(?, ?)", (version.SAVED_KEY, saved))
+    start(tmp_path, db, NEW)
+    assert updates(db) == []
+    assert db.get_internal(version.SAVED_KEY)["commit"] == NEW.commit
+
+
+def test_database_error_while_recording_does_not_stop_the_server(tmp_path, monkeypatch, caplog):
+    def broken(key):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    db = Database(":memory:")
+    monkeypatch.setattr(db, "get_internal", broken)
+    start(tmp_path, db, NEW)
+    assert "couldn't record the server version" in caplog.text
 
 
 @pytest.fixture
