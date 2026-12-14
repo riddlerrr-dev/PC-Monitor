@@ -150,6 +150,10 @@ ssh -i test-data/ssh/id_ed25519 -o UserKnownHostsFile=test-data/known_hosts Admi
 docker compose -f docker-compose.test.yml up -d --build
 ```
 
+The test hub is always marked as one: `docker-compose.test.yml` sets `INSTANCE_LABEL=TEST`, so it has a yellow
+banner, "TEST" in the title and taped icons. If you don't see them, you're on the real hub. A phone bookmark made
+before this needs deleting and adding again to pick up the icon.
+
 **Always include `-f docker-compose.test.yml`.** Without it, Docker Compose reads the real hub's file instead.
 
 Then open `http://<docker-machine-ip>:8081`, create the admin account, and:

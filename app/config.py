@@ -51,6 +51,7 @@ class Config:
     admin_username: str = "admin"
     admin_password: str = ""
     secret_key: str = field(default="", repr=False)
+    instance_label: str = ""  # e.g. TEST: marks a hub that isn't the real one (app/branding.py)
 
     @property
     def tz(self) -> ZoneInfo:
@@ -95,6 +96,7 @@ class Config:
             admin_username=get("ADMIN_USERNAME", "admin"),
             admin_password=get("ADMIN_PASSWORD"),
             secret_key=get("SECRET_KEY") or load_or_create_secret(data_dir),
+            instance_label=get("INSTANCE_LABEL")[:20].strip(),
         )
 
 

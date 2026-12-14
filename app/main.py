@@ -8,6 +8,7 @@ build an app with their own (see tests/test_api.py).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
@@ -22,12 +23,12 @@ from typing import Annotated, Any, Literal
 
 import bcrypt
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import notify, policy, version
+from . import branding, notify, policy, version
 from .config import Config
 from .db import EVENT_CATEGORIES, EVENT_TYPES, SYSTEM_EVENTS, Database
 from .monitor import Monitor
@@ -676,10 +677,29 @@ def create_app(
     )
     app.middleware("http")(csrf_and_headers)
     app.include_router(router)
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    # The page and manifest are read and labelled per request, never at start-up: a mistake in them
+    # must not stop the server, and with it enforcement
     @app.get("/", include_in_schema=False)
-    def index() -> FileResponse:
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    def index() -> HTMLResponse:
+        source = (STATIC / "index.html").read_text(encoding="utf-8")
+        return HTMLResponse(branding.page(source, config.instance_label), headers={"Cache-Control": "no-cache"})
+
+    # Before the mount, which would otherwise serve the file without the label. A redirect, so that the
+    # page's relative manifest link still works.
+    @app.get("/static/index.html", include_in_schema=False)
+    def static_index() -> RedirectResponse:
+        return RedirectResponse("../")
+
+    @app.get("/manifest.webmanifest", include_in_schema=False)
+    def manifest() -> Response:
+        data = json.loads((STATIC / "manifest.webmanifest").read_text(encoding="utf-8"))
+        return Response(
+            json.dumps(branding.manifest(data, config.instance_label)),
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     return app

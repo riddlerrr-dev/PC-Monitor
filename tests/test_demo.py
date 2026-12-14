@@ -34,3 +34,9 @@ def test_build_makes_a_self_contained_site(tmp_path):
     for ref in re.findall(r'(?:src|href)="(static/[^"]+)"', html):
         assert (out / ref).is_file(), f"{ref} is linked but missing"
     assert not (out / "static" / "index.html").exists()
+    assert "<title>PC Monitor (demo)</title>" in html
+    assert 'class="test-banner"' not in html
+    manifest = json.loads((out / "manifest.webmanifest").read_text(encoding="utf-8"))
+    assert manifest["name"] == "PC Monitor" and manifest["start_url"] == "./"
+    for icon in manifest["icons"]:
+        assert (out / icon["src"]).is_file(), f"{icon['src']} is in the manifest but missing"
