@@ -221,3 +221,11 @@ def test_failed_message_is_not_logged(admin):
     r = admin.post("/api/message", json={"message": "Hello"}, headers=H)
     assert r.status_code == 502
     assert not any(e["type"] == "message_sent" for e in admin.get("/api/events").json())
+
+
+@pytest.mark.parametrize("path", ["/static/style.css", "/static/app.js", "/static/vendor/chart.umd.min.js"])
+def test_static_files_are_checked_for_changes_every_time(client, path):
+    first = client.get(path)
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-cache"
+    again = client.get(path, headers={"If-None-Match": first.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"

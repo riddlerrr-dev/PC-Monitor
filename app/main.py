@@ -629,6 +629,10 @@ async def csrf_and_headers(request: Request, call_next: Callable[[Request], Awai
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
+    if request.url.path.startswith("/static/"):
+        # Without this, browsers guess how long to keep a file, and show an old style.css or app.js after an
+        # update. They ask each time instead; an unchanged file gets a small 304 reply (ETag).
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
