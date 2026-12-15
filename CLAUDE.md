@@ -22,8 +22,9 @@ teenager's) and is now being shaped into a product other families can set up eas
 - **Hub (settled):** Python 3.13, FastAPI, SQLite, paramiko, managed with uv; front end in plain HTML, CSS and
   JavaScript with no build step or framework (Chart.js only for the bar chart); Docker for deployment. Stick to
   this. Don't add a framework, database or major dependency without asking.
-- **Agent (not decided yet):** chosen in issue #14. Propose options with reasons in the decision record and wait
-  for the owner's approval before building on it. The leading candidate from planning is C#/.NET.
+- **Agent (settled, `docs/decisions/0001-windows-agent.md`):** C#/.NET 10 (LTS), published as Native AOT, in
+  `agent/`. Win32 calls use `LibraryImport`; packages come only from nuget.org and are locked. Trim and AOT warnings
+  are errors. Don't add a package without asking. Never use WinForms or WPF in the service.
 
 ## Principles (product decisions; don't change without asking)
 
@@ -54,6 +55,18 @@ python scripts/build_demo.py /tmp/www/PC-Monitor && python -m http.server -d /tm
 node tests/demo_smoke.mjs http://127.0.0.1:8765/PC-Monitor/   # browser check of the demo (needs Playwright)
 ```
 
+The Windows agent (in `agent/`; .NET 10 SDK). These only build and test: never run or install the agent on this
+machine.
+
+```bash
+cd agent
+dotnet restore --locked-mode
+dotnet format --verify-no-changes
+dotnet build -c Release
+dotnet test -c Release
+pwsh scripts/publish-modes.ps1 -Out ../agent-out -Modes single-file-trimmed   # Native AOT needs the C++ tools CI has
+```
+
 Run the app against fake data without a PC: see "Preview with fake data" in the README (`DRY_RUN=true`).
 
 ## Workflow
@@ -63,7 +76,8 @@ Run the app against fake data without a PC: see "Preview with fake data" in the 
 - Commit messages and PR titles use **Conventional Commits** in a professional tone, e.g.
   `feat: messages row and log entries for sent messages`. The PR title becomes the squash commit.
 - Before opening a PR, everything CI runs must pass: ruff format and check, mypy, pytest, the time-zone tests,
-  the demo build and smoke test. CI also builds the Docker image. These are required checks.
+  the demo build and smoke test. CI also builds the Docker image. These are required checks. The Windows agent
+  job (format, build, unit tests and publish, on a Windows runner) must pass too.
 - Never commit `.env`, `.env.test`, `data/`, `demo-data/`, `test-data/`, keys or real passwords.
 - Anything that acts on the real PC is tried with `DRY_RUN=true` first.
 - There is deliberately **no LICENSE file** (all rights reserved by default). Don't add one; licensing is an open
@@ -118,6 +132,11 @@ app/config.py    Frozen Config dataclass from the environment
 app/version.py   The commit the image was built from (stamped by the Dockerfile); logs "Server updated"
 app/static/      Plain JavaScript, no build step: app.js, tz.js (PCTZ), timeline.js (PCTL), style.css
 demo/demo-api.js Pretend server for the GitHub Pages demo
+
+agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT). Today the hello-world service from #14:
+                              Program.cs (host), HelloWorker.cs, Sessions.cs (SessionPicker), Native/ (Win32 calls)
+agent/tests/                  xUnit tests for the agent's pure logic
+agent/scripts/                publish-modes.ps1 (CI), verify-build/install-hello/uninstall-hello.ps1 (test laptop only)
 ```
 
 - **Dependency injection.** Everything is built in `create_app()` and passed in. The monitor gets its config,
@@ -126,8 +145,9 @@ demo/demo-api.js Pretend server for the GitHub Pages demo
   per-app for this reason).
 - **Scheduling rules stay pure** in `policy.py` and are tested directly.
 - **The agent (M1) never reimplements the rules.** The hub sends it a precomputed list of allowed time windows for
-  the next few days plus pending commands, and the agent only follows them, so the rules live in one place. The
-  agent's language and folder are decided in issue #14 (`docs/decisions/0001-windows-agent.md`).
+  about the next 4 weeks plus pending commands, and the agent only follows them, so the rules live in one place.
+  The only rules on the agent are the small weekly backup it uses if the list runs out while offline. The details
+  are in `docs/decisions/0001-windows-agent.md`.
 - Routes that call `monitor.poke()` stay `async` (thread-safety). Blocking PC calls go through
   `asyncio.to_thread`.
 - **Every call to the PC or over the network must have a time limit.** One call that waits for ever froze the

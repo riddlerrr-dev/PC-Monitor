@@ -11,3 +11,5 @@ node_modules/
 scripts/
 test-data/
 tests/
+agent/
+agent-out/

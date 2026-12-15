@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>PCMonitor.Agent</AssemblyName>
+    <RootNamespace>PCMonitor.Agent</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Native AOT is the chosen publish mode (docs/decisions/0001-windows-agent.md). IsAotCompatible turns on the
+         trimming and AOT analyzers for every build, and TreatWarningsAsErrors makes their warnings fail it. -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- The hello-world has no settings: nothing is read from appsettings.json or the environment. -->
+    <UserSecretsId />
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Worker SDK copies every .json file to the output; the lock file isn't needed there. -->
+    <Content Remove="packages.lock.json" />
+    <None Include="packages.lock.json" CopyToOutputDirectory="Never" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PCMonitor.Agent.Tests" />
+  </ItemGroup>
+
+</Project>

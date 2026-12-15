@@ -97,3 +97,39 @@ jobs:
           done
           docker logs pcm
           exit 1
+
+  agent:
+    name: Windows agent builds
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: agent
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: agent/global.json
+          cache: true
+          cache-dependency-path: agent/**/packages.lock.json
+      - run: dotnet restore --locked-mode
+      - name: Format
+        run: dotnet format --verify-no-changes --no-restore
+      - run: dotnet build --no-restore -c Release
+      - run: dotnet test --no-build -c Release
+      # Publishes the chosen mode (Native AOT) and adds its size, SHA-256 and build hash to the run's summary. The
+      # build hash is what install-hello.ps1 checks on the test laptop (docs/testing.md). The decision record's
+      # comparison of all five modes came from running this script without -Modes.
+      - name: Publish and measure
+        run: ./scripts/publish-modes.ps1 -Out ../agent-out -Modes aot -Summary $env:GITHUB_STEP_SUMMARY
+      - name: Add the install scripts
+        run: Copy-Item scripts/install-hello.ps1, scripts/uninstall-hello.ps1, scripts/verify-build.ps1 ../agent-out/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: agent-hello
+          path: agent-out
+          retention-days: 14
+          if-no-files-found: error

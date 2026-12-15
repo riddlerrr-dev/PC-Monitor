@@ -190,12 +190,35 @@ Do this the first time, on the Docker machine:
 
 ## 3. Copy builds to the laptop
 
-From the development PC:
+Builds go in `C:\ProgramData\PCMonitorBuilds`, which only administrators can change. Don't use a new folder directly
+under `C:\` (such as `C:\PCMonitorBuilds`): it inherits permissions that let any signed-in user add and change
+files, so `Child` could swap a build before it is installed.
+
+**First time only**, on the laptop in PowerShell as administrator (over `ssh test-pc`, type `powershell` first):
 
 ```powershell
-ssh test-pc "mkdir C:\PCMonitorBuilds"                  # first time only
-scp -r <build folder> test-pc:C:/PCMonitorBuilds/
+$builds = "$env:ProgramData\PCMonitorBuilds"
+New-Item -ItemType Directory -Force -Path $builds | Out-Null
+icacls.exe $builds /setowner "*S-1-5-32-544" /T /C     # owner Administrators, even if it already existed
+icacls.exe $builds /reset /T /C                        # drop any permissions someone else added
+icacls.exe $builds /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+icacls.exe $builds                                     # only SYSTEM and Administrators
+(Get-Acl $builds).Owner                                # BUILTIN\Administrators
 ```
+
+**Each build** comes from a CI run (the **Windows agent builds** job), never from the development PC. On the
+development PC:
+
+```powershell
+$run = <run id>                                        # from the Actions page or: gh run list -b <branch>
+gh run download $run -n agent-hello -D "$env:TEMP\agent-hello-$run"
+scp -r "$env:TEMP\agent-hello-$run" test-pc:C:/ProgramData/PCMonitorBuilds/
+Remove-Item -Recurse "$env:TEMP\agent-hello-$run"
+```
+
+The run's summary on GitHub has a table with each build's **build hash** (the SHA-256 of its `SHA256SUMS` file,
+which lists every file in the build). Copy it from GitHub, not from the laptop. On the laptop, `Get-FileHash` of
+that `SHA256SUMS` must give the same value, and the install script checks it again, along with every file.
 
 Ask for a restore point before installing a new build for the first time. Installs and checks are run over
 `ssh test-pc`. Anything that appears on screen, such as a warning or a message, has to be watched on the laptop
@@ -203,7 +226,104 @@ while signed in as `Child`.
 
 The hub can really shut the laptop down, which ends any SSH session. Be ready to switch it on again by hand.
 
-## 4. Reset
+## 4. Hello-world agent service (issue #14)
+
+The skeleton the agent is built on: a service that starts with Windows, also in Safe Mode, and shows each person
+who signs in one message, "The PC Monitor test service is running". It has no network code or settings. It logs to
+the Windows **Application** event log, source `PCMonitorAgent`. Remove it when the tests are done.
+
+In PowerShell as administrator on the laptop, in the build's folder:
+
+```powershell
+cd C:\ProgramData\PCMonitorBuilds\agent-hello-<run id>
+(Get-FileHash .\aot\SHA256SUMS).Hash                   # must match the "aot" build hash on GitHub
+powershell -ExecutionPolicy Bypass -File .\install-hello.ps1 -BuildFolder .\aot -Sha256 <aot build hash from GitHub>
+```
+
+The script refuses to install if any file doesn't match, or if the build or the scripts are in a folder that
+anyone other than an administrator can change. It ends by showing `sc qc` (the path must start with `"`), the
+restart-on-failure settings and the two Safe Mode keys.
+
+Reading the event log:
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMonitorAgent' } -MaxEvents 10 |
+    Format-List TimeCreated, Message
+```
+
+### Checks
+
+1. **Starts on boot.** Run `shutdown.exe /r /t 5`, which gives SSH time to return. Use a restart, not Shut down: with Fast Startup on, Shut down
+   hibernates services instead of stopping them. Afterwards, compare `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`
+   with the "test service started" event. It should be within a minute or so.
+2. **Message to `Child`.** At the laptop, sign in as `Child` (a standard user). A "PC Monitor (test)" box appears
+   within about 5 seconds. The log says "Message shown to Child".
+3. **Fast user switching.** Signed in as `Admin` at the laptop, choose **Switch user** and sign in as `Child`: the
+   message appears for `Child`. Switch back to `Admin`: no second message, because each sign-in gets one.
+4. **Restarts if killed.** `Stop-Process -Name PCMonitor.Agent -Force`, wait 10 seconds, then
+   `Get-Service PCMonitorAgent` shows **Running**.
+5. **Memory.** After 5 minutes idle:
+   `Get-Process PCMonitor.Agent | Select-Object WorkingSet64, PrivateMemorySize64`. CI builds only Native AOT. To compare
+   publish modes again, remove `-Modes aot` from the publish step in `ci.yml` on a branch. Then, for each mode's
+   folder (`.\self-contained`, `.\single-file`, `.\single-file-trimmed`), uninstall and install it with that mode's
+   build hash. The framework-dependent build needs a .NET runtime, which the laptop doesn't have, so it isn't
+   installed.
+6. **Antivirus.**
+
+   ```powershell
+   Get-MpComputerStatus | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, AntivirusSignatureLastUpdated
+   Get-MpThreatDetection                              # nothing about PCMonitor
+   Start-MpScan -ScanType CustomScan -ScanPath C:\ProgramData\PCMonitorBuilds
+   Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy -Name VerifiedAndReputablePolicyState  # Smart App Control: 0 off, 1 on, 2 evaluation
+   ```
+
+   For SmartScreen, give a copy the "downloaded from the internet" mark. Then, at the laptop, double-click it in
+   Explorer and note what appears. If Windows lets it run, a console window flashes up and closes: it won't run
+   outside the service.
+
+   ```powershell
+   $copy = "$env:USERPROFILE\Desktop\smartscreen-test.exe"
+   Copy-Item .\aot\PCMonitor.Agent.exe $copy
+   Set-Content -Path $copy -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+   # after the test:
+   Remove-Item $copy
+   ```
+
+7. **Refuses an unsafe build folder.** Make `Child` the owner of one file in a scratch copy of the build:
+   `Copy-Item .\aot .\aot-check -Recurse`, then `icacls.exe .\aot-check\SHA256SUMS /setowner Child`. Then
+   `powershell -ExecutionPolicy Bypass -File .\verify-build.ps1 -BuildFolder .\aot-check -Sha256 <aot build hash>`
+   must fail with "owned by …\Child". Afterwards, `Remove-Item -Recurse .\aot-check`.
+8. **Safe Mode.** This uses a one-time Safe Mode boot entry, so the restart afterwards goes back to normal by
+   itself and nothing has to be run in Safe Mode. Over `ssh test-pc`, in PowerShell as administrator:
+
+   ```powershell
+   $out = bcdedit.exe /copy "{current}" /d "PC Monitor Safe Mode test" | Out-String
+   $entry = [regex]::Match($out, '\{[0-9a-fA-F-]{36}\}').Value
+   bcdedit.exe /set $entry safeboot minimal               # later: safeboot network, for Safe Mode with Networking
+   bcdedit.exe /bootsequence $entry                       # use it for the next start only
+   shutdown.exe /r /t 5
+   ```
+
+   SSH doesn't work in Safe Mode, so the rest is at the laptop. Sign in as `Child`; a PIN doesn't work in Safe Mode,
+   so use the password if it has one. The message should appear. Both modes say "Safe Mode" in the corners; to tell
+   them apart, run `reg query HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Option /v OptionValue` in a Command
+   Prompt (`0x1` = Safe Mode, `0x2` = with Networking). Restart from the Start menu to go back to normal.
+
+   Repeat with `safeboot network` (the same `$entry`, `bcdedit.exe /set $entry safeboot network` and
+   `/bootsequence` again). Afterwards, over SSH, check the event log and delete the entry with
+   `bcdedit.exe /delete $entry`.
+
+### Remove
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall-hello.ps1
+cd \; Remove-Item -Recurse C:\ProgramData\PCMonitorBuilds\agent-hello-<run id>
+```
+
+The uninstall script stops and deletes the service, removes the Safe Mode keys, the event-log source and
+`C:\Program Files\PC Monitor`, and checks that none of them is left.
+
+## 5. Reset
 
 Reset only what the last test changed.
 
@@ -218,8 +338,8 @@ docker compose -f docker-compose.test.yml up -d --build
 
 **Laptop:**
 
-1. Once there is an agent to install (issue #16 onwards): uninstall it, and check `C:\ProgramData\PCMonitor` has
-   gone.
+1. If the hello-world service is installed, remove it ([section 4](#remove)). Once there is a real agent
+   (issue #16 onwards): uninstall it, and check `C:\ProgramData\PCMonitor` has gone.
 2. Remove any accounts a test created, such as a **Parent** account (**Settings → Accounts → Other users**). Never
    remove `Admin`.
 3. Put `Child` back to standard or administrator with the commands under [Accounts](#accounts). If the account
