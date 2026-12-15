@@ -55,6 +55,14 @@ function ago(d) {
   if (s < 60) return `${s}s ago`;
   return `${Math.round(s / 60)} min ago`;
 }
+// Events a PC reported itself can come late (it was offline) or with a time that looked wrong
+function timeNote(e) {
+  if (e.doubtful) {
+    const said = e.claimed_ts ? ` (it said ${fmtWhen(new Date(e.claimed_ts * 1000))})` : "";
+    return ` <span class="tag">${esc("PC clock looked wrong" + said)}</span>`;
+  }
+  return e.late ? ` <span class="tag">reported late</span>` : "";
+}
 function hoursLabel(h) {
   if (h < 1) return `${Math.round(h * 60)}m`;
   const hh = Math.floor(h), mm = Math.round((h - hh) * 60);
@@ -380,13 +388,13 @@ function selectCluster(k) {
   if (n === 1) {
     const e = items[0];
     html = `<div class="d-head">${sw}<b>${esc(state.labels[e.type] || e.type)}</b><span class="muted"> · ${esc(fmtWhen(new Date(e.ts * 1000)))}</span></div>` +
-      `<div>${esc(e.message)}${e.user ? ` <span class="muted">· ${esc(e.user)}</span>` : ""}</div>`;
+      `<div>${esc(e.message)}${timeNote(e)}${e.user ? ` <span class="muted">· ${esc(e.user)}</span>` : ""}</div>`;
   } else {
     const s = PCTL.summarise(items, state.labels, lane.label);
     const span = when(items[0]) === when(items[n - 1]) ? "" : `–${when(items[n - 1])}`;
     html = `<div class="d-head">${sw}<b>${esc(s.title)}</b><span class="muted"> · ${esc(fmtWhen(new Date(items[0].ts * 1000)) + span)}</span></div>` +
       (s.detail ? `<div>${esc(s.detail)}</div>` : "") +
-      items.slice(0, 3).map((e) => `<div class="d-row"><span class="muted">${esc(when(e))}</span> ${esc(state.labels[e.type] || e.type)} · ${esc(e.message)}${e.user ? ` · ${esc(e.user)}` : ""}</div>`).join("") +
+      items.slice(0, 3).map((e) => `<div class="d-row"><span class="muted">${esc(when(e))}</span> ${esc(state.labels[e.type] || e.type)} · ${esc(e.message)}${timeNote(e)}${e.user ? ` · ${esc(e.user)}` : ""}</div>`).join("") +
       (n > 3 ? `<div class="muted">and ${n - 3} more. Zoom in to see them separately, or see the event log.</div>` : "");
   }
   $("#detail").innerHTML = html;
@@ -561,7 +569,7 @@ async function loadEvents() {
     const evs = await api("/api/events?limit=300");
     const colorOf = (type) => css(LANE_COLOR[categoryOf(type)] || "--ev-power");
     const label = (e) => esc(state.labels[e.type] || e.type);
-    const row = (e, cls = "") => `<tr class="${cls}"><td>${esc(fmtWhen(new Date(e.ts * 1000)))}</td><td><span class="ev"><i style="background:${colorOf(e.type)}"></i>${label(e)}</span></td><td>${esc(e.message)}</td><td>${esc(e.user || "")}</td></tr>`;
+    const row = (e, cls = "") => `<tr class="${cls}"><td>${esc(fmtWhen(new Date(e.ts * 1000)))}</td><td><span class="ev"><i style="background:${colorOf(e.type)}"></i>${label(e)}</span></td><td>${esc(e.message)}${timeNote(e)}</td><td>${esc(e.user || "")}</td></tr>`;
     const out = [];
     for (const r of PCTL.groupLog(evs, categoryOf)) {
       if (!r.group) { out.push(row(r.event)); continue; }
@@ -647,6 +655,59 @@ async function loadSettings() {
     ["SSH host key", p.host_key], ["Time zone", s.timezone + " (all times on this site)"], ["Dry run", p.dry_run ? "Yes, commands are only logged" : "No"],
   ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
   showVersion(s.version);
+  loadAgent();
+}
+
+// ---------- paired PC (admins only) ----------
+async function loadAgent() {
+  if (!state.me?.is_admin) return;
+  try { state.agent = await api("/api/agents"); } catch { return; }
+  renderAgent();
+}
+function renderAgent() {
+  const a = state.agent;
+  clearInterval(renderAgent.timer);
+  const rows = [];
+  if (a.pc) {
+    const seen = a.pc.last_checkin ? `Last checked in ${fmtWhen(new Date(a.pc.last_checkin * 1000))}` : "Paired, not checked in yet";
+    rows.push(`<p><b>${esc(a.pc.name)}</b> <span class="muted">· ${esc(seen)}</span></p>`,
+      `<dl class="kv"><dt>App version</dt><dd>${esc(a.pc.version || "not reported yet")}</dd>` +
+      `<dt>Paired</dt><dd>${esc(fmtWhen(new Date(a.pc.paired_at * 1000)))}</dd></dl>`);
+  } else {
+    rows.push(`<p class="muted">No PC is paired with this hub yet.</p>`);
+  }
+  if (a.code) {
+    rows.push(`<div class="pair-code" aria-label="Pairing code">${esc(a.code.code.slice(0, 3) + " " + a.code.code.slice(3))}</div>`,
+      `<p class="small muted">Type this code into PC Monitor on the PC. It works once, and expires in <b id="code-left"></b>.</p>`);
+  }
+  const buttons = [];
+  if (a.code) buttons.push(`<button class="btn" id="code-cancel">Cancel code</button>`);
+  else if (a.can_pair) buttons.push(`<button class="btn primary" id="pair-btn">${a.pc ? "Pair again" : "Pair a PC"}</button>`);
+  if (a.pc) buttons.push(`<button class="btn danger" id="unpair-btn">Unpair</button>`);
+  rows.push(`<div class="btn-row">${buttons.join("")}</div>`);
+  rows.push(...(a.problems || []).map((t) => `<div class="banner">${esc(t)}</div>`));
+  $("#agent-body").innerHTML = rows.join("");
+  $("#agent-hub").innerHTML = [["Hub key fingerprint (SHA-256)", a.fingerprint || "not available"], ["Agent port (HTTPS)", String(a.port)]]
+    .map(([k, v]) => `<dt>${esc(k)}</dt><dd class="${k.startsWith("Hub key") ? "mono" : ""}">${esc(v)}</dd>`).join("");
+
+  $("#pair-btn")?.addEventListener("click", () => act(async () => { await api("/api/agents/pairing-code", { method: "POST" }); await loadAgent(); }));
+  $("#code-cancel")?.addEventListener("click", () => act(async () => { await api("/api/agents/pairing-code", { method: "DELETE" }); await loadAgent(); }));
+  $("#unpair-btn")?.addEventListener("click", () => {
+    if (!confirm("Unpair this PC? It can't connect to this hub again until it's paired with a new code.")) return;
+    act(async () => { await api(`/api/agents/${a.pc.id}`, { method: "DELETE" }); await loadAgent(); }, "PC unpaired");
+  });
+  if (a.code || (a.pc && !a.pc.last_checkin)) {
+    // Count down the code, and check every few seconds whether the PC has used it, then checked in
+    let ticks = 0;
+    const tick = () => {
+      const left = a.code ? Math.max(0, Math.round(a.code.expires_at - Date.now() / 1000)) : 1;
+      const el = $("#code-left");
+      if (el) el.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+      if (left === 0 || ++ticks % 3 === 0) loadAgent();
+    };
+    tick();
+    renderAgent.timer = setInterval(tick, 1000);
+  }
 }
 // Only admins are sent a version; null means this build doesn't know which it is
 function showVersion(v) {

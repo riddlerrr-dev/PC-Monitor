@@ -223,6 +223,14 @@
       <p class="small muted">These come from the server's <code>.env</code> file.</p>
     </div>
 
+    <div class="card" id="agent-card" data-admin hidden>
+      <h2>Paired PC</h2>
+      <p class="small muted">The PC Monitor app on the PC talks to this hub over an encrypted connection. Pair it once with a code from here. Until the app is installed, the PC is still controlled over SSH.</p>
+      <div id="agent-body"></div>
+      <dl class="kv" id="agent-hub"></dl>
+      <p class="small muted">The hub's key is in its data folder. Back that folder up: without it, every PC has to be paired again.</p>
+    </div>
+
     <form class="card" id="pw-form">
       <h2>Change your password</h2>
       <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>

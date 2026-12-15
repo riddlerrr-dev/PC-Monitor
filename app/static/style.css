@@ -260,6 +260,9 @@ table.events { width: 100%; border-collapse: collapse; font-size: .87rem; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 6px 0; font-size: .9rem; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; }
+.kv dd.mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .82rem; overflow-wrap: anywhere; }
+.pair-code { font-size: 2.2rem; font-weight: 650; letter-spacing: .12em; font-variant-numeric: tabular-nums; margin: 8px 0 4px; }
+.tag { display: inline-block; font-size: .75rem; padding: 0 7px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); border: 1px solid var(--border); white-space: nowrap; }
 
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50;
