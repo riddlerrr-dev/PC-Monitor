@@ -1,4 +1,4 @@
-"""SQLite storage: users, status samples, events and settings."""
+"""SQLite storage: users, status samples, events, settings and paired PCs (agents)."""
 
 from __future__ import annotations
 
@@ -62,6 +62,9 @@ EVENT_TYPES = {
     "monitor_stalled": "Monitor not responding",
     "server_updated": "Server updated",
     "message_sent": "Message sent",
+    "agent_paired": "PC paired",
+    "agent_unpaired": "PC unpaired",
+    "pairing_code_cancelled": "Pairing code cancelled",
 }
 
 # What each event is about, which decides where it appears in the graph and who sees it.
@@ -85,6 +88,9 @@ EVENT_CATEGORIES: dict[str, str] = {
     "monitor_started": "system",
     "monitor_stalled": "system",
     "server_updated": "system",
+    "agent_paired": "system",
+    "agent_unpaired": "system",
+    "pairing_code_cancelled": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power",
@@ -118,7 +124,44 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- PCs paired with the agent (docs/decisions/0002-agent-api.md). Kept after unpairing, so old events still say
+-- which PC they came from; unpairing deletes the token's hash.
+CREATE TABLE IF NOT EXISTS agents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT,
+    paired_at INTEGER NOT NULL,
+    unpaired_at INTEGER,
+    version TEXT,
+    last_checkin INTEGER,
+    agent_clock INTEGER
+);
+CREATE TABLE IF NOT EXISTS agent_commands (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id INTEGER NOT NULL REFERENCES agents(id),
+    type TEXT NOT NULL,
+    text TEXT NOT NULL,
+    by TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    acked_at INTEGER,
+    result TEXT
+);
 """
+
+# Added to events for the agent. Existing databases get them at start-up; hub events leave them empty.
+EVENT_COLUMNS = {
+    "agent_id": "INTEGER",  # the PC that reported it
+    "agent_event_id": "TEXT",  # the agent's own id, so a batch sent twice is stored once
+    "claimed_ts": "INTEGER",  # the time the agent gave
+    "received_ts": "INTEGER",  # when the hub got it
+    "late": "INTEGER NOT NULL DEFAULT 0",  # arrived well after it happened
+    "doubtful": "INTEGER NOT NULL DEFAULT 0",  # the agent's time looked wrong, so it's stored at received_ts
+}
+INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS events_agent_event ON events(agent_id, agent_event_id);
+CREATE INDEX IF NOT EXISTS agent_commands_agent ON agent_commands(agent_id, acked_at);
+"""
+EVENT_FIELDS = "id, ts, type, message, user, late, doubtful, claimed_ts"
 
 Row = dict[str, Any]
 
@@ -136,6 +179,11 @@ class Database:
         if str(path) != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(SCHEMA)
+        have = {r["name"] for r in self._conn.execute("PRAGMA table_info(events)")}
+        for name, kind in EVENT_COLUMNS.items():
+            if name not in have:
+                self._conn.execute(f"ALTER TABLE events ADD COLUMN {name} {kind}")
+        self._conn.executescript(INDEXES)
         self._conn.commit()
 
     def close(self) -> None:
@@ -200,15 +248,41 @@ class Database:
     def last_sample_before(self, ts: int) -> Row | None:
         return self._one("SELECT ts, online, ssh FROM samples WHERE ts < ? ORDER BY ts DESC LIMIT 1", (ts,))
 
-    def add_event(self, type_: str, message: str = "", user: str | None = None, ts: int | None = None) -> Row:
+    def add_event(
+        self, type_: str, message: str = "", user: str | None = None, ts: int | None = None, agent_id: int | None = None
+    ) -> Row:
         ts = ts or int(time.time())
-        cur = self._write("INSERT INTO events(ts, type, message, user) VALUES(?,?,?,?)", (ts, type_, message, user))
+        cur = self._write(
+            "INSERT INTO events(ts, type, message, user, agent_id) VALUES(?,?,?,?,?)",
+            (ts, type_, message, user, agent_id),
+        )
         return {"id": cur.lastrowid, "ts": ts, "type": type_, "message": message, "user": user}
+
+    def add_agent_event(
+        self,
+        agent_id: int,
+        agent_event_id: str,
+        type_: str,
+        message: str,
+        *,
+        ts: int,
+        claimed_ts: int,
+        received_ts: int,
+        late: bool,
+        doubtful: bool,
+    ) -> bool:
+        """Store an event an agent reported. False if this PC already sent one with that id (stored once)."""
+        cur = self._write(
+            "INSERT OR IGNORE INTO events(ts, type, message, agent_id, agent_event_id, claimed_ts, received_ts, late,"
+            " doubtful) VALUES(?,?,?,?,?,?,?,?,?)",
+            (ts, type_, message, agent_id, agent_event_id, claimed_ts, received_ts, int(late), int(doubtful)),
+        )
+        return cur.rowcount == 1
 
     def events_between(self, start: int, end: int, exclude: frozenset[str] = frozenset()) -> list[Row]:
         skip = ",".join("?" * len(exclude))
         return self._all(
-            "SELECT id, ts, type, message, user FROM events WHERE ts >= ? AND ts <= ?"
+            f"SELECT {EVENT_FIELDS} FROM events WHERE ts >= ? AND ts <= ?"
             + (f" AND type NOT IN ({skip})" if exclude else "")
             + " ORDER BY ts, id",
             (start, end, *sorted(exclude)),
@@ -217,11 +291,68 @@ class Database:
     def recent_events(self, limit: int = 100, exclude: frozenset[str] = frozenset()) -> list[Row]:
         skip = ",".join("?" * len(exclude))
         return self._all(
-            "SELECT id, ts, type, message, user FROM events"
+            f"SELECT {EVENT_FIELDS} FROM events"
             + (f" WHERE type NOT IN ({skip})" if exclude else "")
             + " ORDER BY ts DESC, id DESC LIMIT ?",
             (*sorted(exclude), limit),
         )
+
+    # ---------- agents (docs/decisions/0002-agent-api.md) ----------
+
+    def add_agent(self, token_hash: str, paired_at: int) -> int:
+        cur = self._write("INSERT INTO agents(token_hash, paired_at) VALUES(?, ?)", (token_hash, paired_at))
+        return int(cur.lastrowid or 0)
+
+    def paired_agents(self) -> list[Row]:
+        """PCs whose token still works, oldest first."""
+        return self._all("SELECT * FROM agents WHERE token_hash IS NOT NULL ORDER BY id")
+
+    def get_agent(self, agent_id: int) -> Row | None:
+        return self._one("SELECT * FROM agents WHERE id = ?", (agent_id,))
+
+    def unpair_agent(self, agent_id: int, ts: int) -> bool:
+        """Delete the PC's token hash at once. False if it wasn't paired."""
+        cur = self._write(
+            "UPDATE agents SET token_hash = NULL, unpaired_at = ? WHERE id = ? AND token_hash IS NOT NULL",
+            (ts, agent_id),
+        )
+        return cur.rowcount == 1
+
+    def record_checkin(self, agent_id: int, ts: int, version: str, agent_clock: int) -> None:
+        self._write(
+            "UPDATE agents SET last_checkin = ?, version = ?, agent_clock = ? WHERE id = ?",
+            (ts, version, agent_clock, agent_id),
+        )
+
+    def queue_command(
+        self, agent_id: int, type_: str, text: str, by: str | None, created_at: int, expires_at: int
+    ) -> int:
+        cur = self._write(
+            "INSERT INTO agent_commands(agent_id, type, text, by, created_at, expires_at) VALUES(?,?,?,?,?,?)",
+            (agent_id, type_, text, by, created_at, expires_at),
+        )
+        return int(cur.lastrowid or 0)
+
+    def pending_commands(self, agent_id: int, now: int) -> list[Row]:
+        """Commands for this PC that haven't been acknowledged and haven't expired, oldest first."""
+        return self._all(
+            "SELECT id, type, text, expires_at FROM agent_commands"
+            " WHERE agent_id = ? AND acked_at IS NULL AND expires_at > ? ORDER BY id",
+            (agent_id, now),
+        )
+
+    def ack_command(self, agent_id: int, command_id: int, result: str, ts: int) -> tuple[Row | None, bool]:
+        """Acknowledge one of this PC's commands. Returns (the command or None if it isn't this PC's, whether this
+        was the first acknowledgement)."""
+        with self._lock:
+            row = self._one("SELECT * FROM agent_commands WHERE id = ? AND agent_id = ?", (command_id, agent_id))
+            if row is None:
+                return None, False
+            cur = self._write(
+                "UPDATE agent_commands SET acked_at = ?, result = ? WHERE id = ? AND acked_at IS NULL",
+                (ts, result, command_id),
+            )
+            return row, cur.rowcount == 1
 
     # ---------- users ----------
 

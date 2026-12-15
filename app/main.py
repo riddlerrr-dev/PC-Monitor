@@ -1,8 +1,9 @@
 """Web app: login, API and static UI.
 
-Run with `uvicorn --factory app.main:create_app`. The factory builds the config, database, PC
-client and monitor and hands them to the routes through FastAPI dependencies, so tests can
-build an app with their own (see tests/test_api.py).
+Run with `python -m app.serve` (app/serve.py, which adds the agent port), or `uvicorn --factory
+app.main:create_app` for the dashboard alone. The factory builds the config, database, PC client, monitor and
+agent hub and hands them to the routes through FastAPI dependencies, so tests can build an app with their own
+(see tests/test_api.py).
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import json
 import logging
 import re
 import secrets
-import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -28,11 +28,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import branding, notify, policy, version
+from . import branding, hubkey, notify, policy, version
+from .agent_api import create_agent_app
+from .agents import AgentError, AgentHub
 from .config import Config
 from .db import EVENT_CATEGORIES, EVENT_TYPES, SYSTEM_EVENTS, Database
 from .monitor import Monitor
 from .pc import PCClient, WindowsPC
+from .ratelimit import LoginLimiter
 from .version import Version
 
 log = logging.getLogger("pcmonitor")
@@ -52,25 +55,6 @@ def check_pw(pw: str, h: str) -> bool:
         return False
 
 
-class LoginLimiter:
-    """At most `limit` failed logins per address in `window` seconds."""
-
-    def __init__(self, limit: int = 8, window: int = 600) -> None:
-        self.limit, self.window = limit, window
-        self._failures: dict[str, list[float]] = defaultdict(list)
-
-    def blocked(self, key: str) -> bool:
-        recent = [t for t in self._failures[key] if t > time.time() - self.window]
-        self._failures[key] = recent
-        return len(recent) >= self.limit
-
-    def failed(self, key: str) -> None:
-        self._failures[key].append(time.time())
-
-    def succeeded(self, key: str) -> None:
-        self._failures.pop(key, None)
-
-
 @dataclass
 class Services:
     """Everything the routes need, built once per app."""
@@ -79,6 +63,7 @@ class Services:
     db: Database
     pc: PCClient
     monitor: Monitor
+    agents: AgentHub
     build: Version | None = None  # None if this build's version isn't known
     limiter: LoginLimiter = field(default_factory=LoginLimiter)
 
@@ -233,10 +218,12 @@ def remove_user(user_id: int, user: Admin, svc: Svc) -> dict[str, bool]:
 
 
 @router.get("/status")
-def status(_: User, svc: Svc) -> dict[str, Any]:
+def status(user: User, svc: Svc) -> dict[str, Any]:
     s, tz, now = svc.db.get_settings(), svc.config.tz, svc.now()
     starting = {"pc_name": svc.config.pc_name, "online": False, "summary": "Starting up…", "problems": []}
-    st = dict(svc.monitor.status) or starting
+    st: dict[str, Any] = dict(svc.monitor.status) or starting
+    if user.is_admin:  # server problems are for whoever looks after the server
+        st["problems"] = [*st.get("problems", []), *svc.agents.problems()]
     st["monitor_stale"] = svc.monitor.stale()  # the status above may be out of date
     st["block"] = s["block"] | {"effective": policy.block_active(now, s, tz)}
     st["extension"] = s["extension"]
@@ -608,6 +595,36 @@ async def test_notification(_: User, svc: Svc) -> dict[str, bool]:
     return {"ok": True}
 
 
+# ---------- paired PC (admins only; the agent's own API is in agent_api.py, on the agent port) ----------
+
+
+@router.get("/agents")
+def agents_overview(_: Admin, svc: Svc) -> dict[str, Any]:
+    return svc.agents.overview()
+
+
+@router.post("/agents/pairing-code")
+def new_pairing_code(_: Admin, svc: Svc) -> dict[str, Any]:
+    try:
+        code = svc.agents.new_code()
+    except AgentError as e:
+        raise HTTPException(e.status, e.detail) from None
+    return {"code": code.value, "expires_at": code.expires}
+
+
+@router.delete("/agents/pairing-code")
+def cancel_pairing_code(_: Admin, svc: Svc) -> dict[str, bool]:
+    svc.agents.codes.cancel()
+    return {"ok": True}
+
+
+@router.delete("/agents/{agent_id}")
+def unpair(agent_id: int, user: Admin, svc: Svc) -> dict[str, bool]:
+    if not svc.agents.unpair(agent_id, user.username):
+        raise HTTPException(404, "That PC isn't paired")
+    return {"ok": True}
+
+
 @router.get("/health")
 def health(svc: Svc, response: Response) -> dict[str, bool]:
     """Used by Docker's health check: unhealthy while the monitor has stopped checking the PC."""
@@ -636,6 +653,17 @@ async def csrf_and_headers(request: Request, call_next: Callable[[Request], Awai
     return response
 
 
+def load_hub_key(config: Config) -> hubkey.HubKey:
+    """The key for the agent port. Whatever goes wrong, the dashboard and monitor still start."""
+    try:
+        return hubkey.load_or_create(config.agent_tls_dir)
+    except Exception:
+        log.exception("couldn't load the hub's agent key; the agent port stays off")
+        folder = config.agent_tls_dir
+        problem = hubkey.key_unreadable(folder / hubkey.KEY_FILE)
+        return hubkey.HubKey(folder / hubkey.KEY_FILE, folder / hubkey.CERT_FILE, None, problem)
+
+
 def create_app(
     config: Config | None = None,
     *,
@@ -651,7 +679,9 @@ def create_app(
     config = config or Config.from_env()
     db = db or Database(config.db_path)
     pc = pc or WindowsPC(config)
-    svc = Services(config, db, pc, monitor or Monitor(config, db, pc), build or version.load())
+    monitor = monitor or Monitor(config, db, pc)
+    agents = AgentHub(config, db, load_hub_key(config), monitor.clock)
+    svc = Services(config, db, pc, monitor, agents, build or version.load())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -668,9 +698,11 @@ def create_app(
         yield
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)  # let the monitor really stop before exiting
 
     app = FastAPI(title="PC Monitor", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.services = svc
+    app.state.agent_app = create_agent_app(agents)  # served on the agent port by app/serve.py
     app.add_middleware(
         SessionMiddleware,
         secret_key=config.secret_key or secrets.token_urlsafe(48),  # random if none was configured
@@ -703,6 +735,12 @@ def create_app(
             media_type="application/manifest+json",
             headers={"Cache-Control": "no-cache"},
         )
+
+    @app.api_route("/agent/{path:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+    def agent_on_web_port(path: str) -> JSONResponse:
+        # The agent API is only on the HTTPS port, so a PC's token never travels unencrypted
+        detail = f"The agent API is only on the hub's HTTPS agent port ({config.agent_port})"
+        return JSONResponse({"detail": detail}, status_code=404)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

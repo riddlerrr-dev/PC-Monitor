@@ -47,6 +47,8 @@ class Config:
     pc_call_timeout: float = 40.0  # the monitor stops waiting for any PC call after this (a backstop)
 
     # Web
+    port: int = 8080  # the dashboard (HTTP)
+    agent_port: int = 8443  # the agent API (HTTPS), docs/decisions/0002-agent-api.md
     cookie_secure: bool = False  # set true if served over HTTPS
     admin_username: str = "admin"
     admin_password: str = ""
@@ -60,6 +62,10 @@ class Config:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "pcmonitor.db"
+
+    @property
+    def agent_tls_dir(self) -> Path:
+        return self.data_dir / "agent-tls"  # the hub's key: back it up, or every PC has to pair again
 
     @property
     def known_hosts_path(self) -> Path:
@@ -92,6 +98,8 @@ class Config:
             auth_check_seconds=max(60, int(get("AUTH_CHECK_SECONDS", "300"))),
             ssh_trust_first_use=_truthy(get("SSH_TRUST_FIRST_USE", "false")),
             dry_run=_truthy(get("DRY_RUN", "false")),
+            port=int(get("PORT", "8080")),
+            agent_port=int(get("AGENT_PORT", "8443")),
             cookie_secure=_truthy(get("COOKIE_SECURE", "false")),
             admin_username=get("ADMIN_USERNAME", "admin"),
             admin_password=get("ADMIN_PASSWORD"),

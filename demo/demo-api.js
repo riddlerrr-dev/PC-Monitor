@@ -28,7 +28,10 @@
     "monitor_started": "Monitor started",
     "monitor_stalled": "Monitor not responding",
     "server_updated": "Server updated",
-    "message_sent": "Message sent"
+    "message_sent": "Message sent",
+    "agent_paired": "PC paired",
+    "agent_unpaired": "PC unpaired",
+    "pairing_code_cancelled": "Pairing code cancelled"
   }/*END*/;
   const EVENT_CATEGORIES = /*EVENT_CATEGORIES*/{
     "warning": "enforcement",
@@ -49,6 +52,9 @@
     "monitor_started": "system",
     "monitor_stalled": "system",
     "server_updated": "system",
+    "agent_paired": "system",
+    "agent_unpaired": "system",
+    "pairing_code_cancelled": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power"

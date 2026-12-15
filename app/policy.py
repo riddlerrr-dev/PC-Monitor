@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal, TypedDict
 from zoneinfo import ZoneInfo
 
@@ -89,15 +89,44 @@ def allowed_intervals(now: datetime, settings: Settings, tz: ZoneInfo, days_ahea
     if ext_until and ext_until > now:
         ext_from = parse_dt(ext.get("from"), tz) or now
         raw.append((min(ext_from, now), ext_until, {"extension"}))
-    raw.sort(key=lambda x: x[0])
+    # Ordered and merged by the real instant. Two times on the same ZoneInfo compare by wall clock, which is
+    # wrong in the hour the clocks go back (and for a time in the skipped hour), so compare timestamps instead.
+    raw.sort(key=lambda x: x[0].timestamp())
     merged: list[Interval] = []
     for s, e, src in raw:
-        if merged and s <= merged[-1][1]:
+        if merged and s.timestamp() <= merged[-1][1].timestamp():
             ms, me, msrc = merged[-1]
-            merged[-1] = (ms, max(me, e), msrc | src)
+            merged[-1] = (ms, max(me, e, key=lambda d: d.timestamp()), msrc | src)
         else:
             merged.append((s, e, set(src)))
     return merged
+
+
+Window = tuple[datetime, datetime]  # start, end: UTC instants
+PLAN_DAYS = 28  # how far ahead the agent is given its windows
+
+
+def allowed_windows(
+    now: datetime, settings: Settings, tz: ZoneInfo, days: int = PLAN_DAYS
+) -> tuple[list[Window], datetime]:
+    """The allowed time from `now` until `now` + `days`, in UTC, and that end (the horizon).
+
+    Unlike allowed_intervals(), Block is taken out: a dated Block removes the time up to its end, an open-ended
+    one removes everything. Being inside a window at any instant from `now` to the horizon is the same as
+    evaluate() saying allowed. A window under way keeps its real start; one that reaches the horizon is cut there.
+    """
+    start = now.astimezone(UTC)
+    horizon = start + timedelta(days=days)
+    windows: list[Window] = []
+    for s, e, _ in allowed_intervals(now, settings, tz, days_ahead=days + 1):
+        windows.append((s.astimezone(UTC), min(e.astimezone(UTC), horizon)))
+    if block_active(now, settings, tz):
+        until = parse_dt(settings["block"].get("until"), tz)
+        if until is None:
+            return [], horizon
+        u = until.astimezone(UTC)
+        windows = [(max(s, u), e) for s, e in windows]
+    return [(s, e) for s, e in windows if e > start and s < e and s < horizon], horizon
 
 
 def block_active(now: datetime, settings: Settings, tz: ZoneInfo) -> bool:
@@ -119,8 +148,9 @@ def evaluate(now: datetime, settings: Settings, tz: ZoneInfo) -> Decision:
         return {"allowed": False, "reason": "blocked", "deadline": None, "next_allowed": until, "source": "block"}
 
     intervals = allowed_intervals(now, settings, tz)
+    instant = now.astimezone(UTC)  # compared as an instant, never by wall clock (see allowed_intervals)
     for s, e, src in intervals:
-        if s <= now < e:
+        if s <= instant < e:
             ext_until = parse_dt((settings.get("extension") or {}).get("until"), tz)
             source: Literal["extension", "holiday", "schedule"]
             if "extension" in src and ext_until and e == ext_until:
@@ -128,7 +158,7 @@ def evaluate(now: datetime, settings: Settings, tz: ZoneInfo) -> Decision:
             else:
                 source = "holiday" if "holiday" in src else "schedule"
             return {"allowed": True, "reason": source, "deadline": e, "next_allowed": None, "source": source}
-    nxt = next((s for s, _, _ in intervals if s > now), None)
+    nxt = next((s for s, _, _ in intervals if s > instant), None)
     return {"allowed": False, "reason": "outside_hours", "deadline": None, "next_allowed": nxt, "source": "schedule"}
 
 
