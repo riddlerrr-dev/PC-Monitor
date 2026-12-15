@@ -200,7 +200,7 @@ Open `http://<docker-machine-ip>:8080` and sign in with the admin details from `
 
 **Running a second copy**, such as a test hub? Set `INSTANCE_LABEL` (for example `TEST`, up to 20 characters) in its settings. Every page then has a yellow "TEST hub, not the real one" banner, the title and home-screen name start with the label, and the icons have yellow tape across them. Leave it empty on your real hub.
 
-The compose file uses `network_mode: host` so the ARP check can see the PC on your network. If port 8080 is already used on that machine, change `PORT` in `.env`.
+The compose file uses `network_mode: host` so the ARP check can see the PC on your network. If port 8080 is already used on that machine, change `PORT` in `.env`. The hub also listens on port **8443** (`AGENT_PORT`), over HTTPS, for the PC Monitor app on the PC (see below). If that port is taken, the dashboard and enforcement keep working and admins see a warning.
 
 ## 3. Phone notifications (ntfy)
 
@@ -214,6 +214,32 @@ You can also run your own ntfy server in Docker and add an access token.
 ## 4. Using it away from home
 
 **Don't port-forward this to the internet.** Whatever runs this site holds a key that can shut down a PC on your network. To use it from outside the house, connect to your home network over a VPN first (WireGuard, Tailscale, or UniFi Teleport once you have the UDM). If you put it behind an HTTPS reverse proxy, set `COOKIE_SECURE=true`.
+
+## 5. Pairing the PC Monitor app
+
+The PC Monitor app for Windows is being built (see the Roadmap). It will replace SSH and keep enforcing the schedule
+when the PC is offline. The hub's side is ready:
+
+1. In **Settings → Paired PC** (admins only), press **Pair a PC**. A 6-digit code appears. It works once, lasts 10
+   minutes, and is cancelled after 5 wrong tries.
+2. Type the code into PC Monitor on the PC. From then on the PC talks only to this hub, and the hub only to that PC.
+3. The card shows the app's version and when it last checked in. **Unpair** stops that PC's access straight away.
+
+How it works, briefly (the details are in [docs/decisions/0002-agent-api.md](docs/decisions/0002-agent-api.md)):
+
+- The app connects to the hub over **HTTPS on port 8443** (`AGENT_PORT`). The dashboard's own port never handles
+  the app's credentials.
+- On first start the hub makes its own key and certificate in `data/agent-tls/`. When the app pairs, it remembers
+  that key and from then on refuses any other hub. Admins can see the key's fingerprint in Settings.
+- Each paired PC gets its own secret, which the hub stores only as a hash.
+- When it checks in, the app gets the allowed times for the next four weeks (with Block and extra time already
+  taken into account), the warning settings, a weekly backup schedule for when it can't reach the hub, and any
+  messages to show. It reports events such as warnings and shutdowns, including ones from while it was offline,
+  which the event log marks "reported late".
+- Only these things are sent to the PC: never the ntfy settings or who changed what.
+
+**Back up the `data/` folder.** It holds the hub's key. If it's lost, the hub makes a new key and every PC has to be
+paired again.
 
 ---
 
@@ -264,11 +290,16 @@ Sleep and hibernate show as "off" on the graph, because a sleeping PC doesn't an
 ```
 app/
   main.py        Web API (FastAPI): routes, logins, app factory
+  serve.py       Runs the dashboard and the agent's HTTPS port in one process (what the Docker image runs)
+  agents.py      The hub's side of the PC Monitor app: pairing codes, tokens, the plan sent at check-in
+  agent_api.py   The app's API, served only on the agent port
+  hubkey.py      The hub's key and certificate for the agent port
+  ratelimit.py   Counting failed logins and pairing tries
   monitor.py     Background loop: checks the PC, sends warnings and shutdowns
   state.py       The monitor's state as typed objects (enforcement session, connection health)
   policy.py      Scheduling rules: is the PC allowed on now, and until when (pure functions)
   pc.py          SSH and network checks for the Windows PC
-  db.py          SQLite storage
+  db.py          SQLite storage (including paired PCs)
   config.py      Settings read from the environment
   branding.py    Labels a hub that isn't the real one (INSTANCE_LABEL)
   version.py     Which commit is running, and logging when it changes
@@ -279,15 +310,17 @@ demo/            demo-api.js: a pretend server that runs in the browser, for the
 tests/           Python tests with a fake PC and clock; Node tests for dates and the graph; a browser
                  check of the demo
 scripts/         seed_demo.py fills a throwaway database with made-up history; build_demo.py builds the demo;
-                 make_icons.py makes the PNG icons from the SVG logos
-data/            Created on first run: pcmonitor.db (history, settings, accounts), SSH key, secret key
+                 make_icons.py makes the PNG icons from the SVG logos; agent_client.py is a test client for
+                 the agent API (test hub only)
+data/            Created on first run: pcmonitor.db (history, settings, accounts), SSH key, secret key, and
+                 agent-tls/ (the hub's key for the agent port)
 ```
 
 The scheduling rules are pure functions, so they're tested without a database or network. Everything else is
 built in one place, `create_app()`, and passed in: the monitor is given its config, database, PC client and clock.
 That's what lets the tests drive a whole simulated evening with a fake PC and a fake clock.
 
-To back up, copy the `data/` folder.
+To back up, copy the `data/` folder. It includes the hub's key (`agent-tls/`): without it, every paired PC has to be paired again.
 
 To update, run `git pull && docker compose up -d --build`. When a new version starts for the first time, the event
 log shows **Server updated** with the old and new commit (in the System row, so admins only), and the bottom of
@@ -302,7 +335,7 @@ Linux / macOS:
 ```bash
 DATA_DIR=./demo-data uv run python -m scripts.seed_demo
 DATA_DIR=./demo-data DRY_RUN=true CHECK_ARP=false PC_HOST=127.0.0.1 PC_SSH_USER=x \
-  ADMIN_PASSWORD=demo12345 uv run uvicorn --factory app.main:create_app --port 8080
+  ADMIN_PASSWORD=demo12345 uv run python -m app.serve
 ```
 
 Windows (Command Prompt):
@@ -315,7 +348,7 @@ set PC_HOST=127.0.0.1
 set PC_SSH_USER=x
 set ADMIN_PASSWORD=demo12345
 uv run python -m scripts.seed_demo
-uv run uvicorn --factory app.main:create_app --port 8080
+uv run python -m app.serve
 ```
 
 Windows (PowerShell):
@@ -324,10 +357,10 @@ Windows (PowerShell):
 $env:DATA_DIR="demo-data"; $env:DRY_RUN="true"; $env:CHECK_ARP="false"
 $env:PC_HOST="127.0.0.1"; $env:PC_SSH_USER="x"; $env:ADMIN_PASSWORD="demo12345"
 uv run python -m scripts.seed_demo
-uv run uvicorn --factory app.main:create_app --port 8080
+uv run python -m app.serve
 ```
 
-Then open http://localhost:8080 and sign in as `admin` / `demo12345`. These variables only last for that terminal window. Run the seed step once only, because running it again adds a second copy of the fake history.
+Then open http://localhost:8080 and sign in as `admin` / `demo12345`. The agent port is on https://localhost:8443. These variables only last for that terminal window. Run the seed step once only, because running it again adds a second copy of the fake history.
 
 ## Development
 

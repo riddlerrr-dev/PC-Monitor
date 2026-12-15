@@ -8,6 +8,7 @@ dependencies = [
     "fastapi==0.165.0",
     "uvicorn[standard]==0.54.0",
     "paramiko==5.1.0",
+    "cryptography==50.0.2",  # the hub's key for the agent port; paramiko needs it too
     "bcrypt==5.0.0",
     "itsdangerous==2.2.0",
     "tzdata>=2025.2",  # time zone data; Windows has none built in

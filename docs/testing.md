@@ -7,7 +7,7 @@ everyday development PC, the real hub or the real child's PC.
 |---|---|
 | Development PC | Where code is written and built. Reaches the laptop with `ssh test-pc`. Nothing of PC Monitor is installed on it |
 | Test laptop | A spare Windows 11 laptop named `pc-monitor-test`, with an `Admin` account and a throwaway `Child` account |
-| Test hub | A second PC Monitor in Docker on the Docker machine, on port **8081**, managing only the test laptop |
+| Test hub | A second PC Monitor in Docker on the Docker machine, on port **8081** (dashboard) and **8444** (agent API, HTTPS), managing only the test laptop |
 
 ## Safety rules
 
@@ -187,6 +187,32 @@ Do this the first time, on the Docker machine:
 4. `docker compose ls` lists `pc-monitor-test` as its own project.
 5. `curl http://localhost:8080/api/health` and `curl http://localhost:8081/api/health` both answer. (If the real
    hub uses another port, use that instead of 8080.)
+
+### The agent port and the test client (issue #15)
+
+The test hub's agent API is on HTTPS port **8444** (`docker-compose.test.yml` sets `AGENT_PORT`; the real hub uses
+8443). Both hubs share the Docker machine's network, so they can't share a port. If the Docker machine has a
+firewall, it must let the development PC reach 8444.
+
+On the Docker machine, `curl -sk -X POST https://localhost:8444/agent/v1/checkin` should answer 401 (HTTPS works,
+and no token was given). **Settings → Paired PC** on the test hub shows the hub key's fingerprint.
+
+`scripts/agent_client.py` plays the part of the agent until #16 builds it. Run it from the development PC against
+the **test hub only**:
+
+```powershell
+$hub = "https://<docker-machine-ip>:8444"
+$state = "$env:TEMP\agent-client-test.json"                 # its pin and token; never commit it
+uv run python scripts/agent_client.py --hub $hub --state $state pair <code from Settings → Paired PC>
+uv run python scripts/agent_client.py --state $state checkin      # prints the windows and settings it was sent
+uv run python scripts/agent_client.py --state $state event power_on "Test client: turned on"
+# Unpair it in Settings → Paired PC, then:
+uv run python scripts/agent_client.py --state $state checkin      # now refused: "The hub said 401"
+Remove-Item $state
+```
+
+After `checkin`, the card shows version `0.0.1-test` and the time it last checked in, and the event appears in the
+log. `pair` prints the key it pinned, which should match the fingerprint in Settings (ignoring case and spaces).
 
 ## 3. Copy builds to the laptop
 

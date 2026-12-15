@@ -88,6 +88,20 @@ await check("admin sees the running version in Settings", async () => {
   await page.waitForSelector('#version a[href*="/commit/"]');
   return await page.textContent("#version");
 });
+await check("admin unpairs and pairs the PC in Settings", async () => {
+  await page.waitForFunction(() => document.querySelector("#agent-body")?.textContent.includes("0.1.0"));
+  const fingerprint = await page.textContent("#agent-hub");
+  if (!/[0-9A-F]{4} [0-9A-F]{4}/.test(fingerprint)) throw new Error(`no fingerprint: ${fingerprint}`);
+  page.once("dialog", (d) => d.accept());
+  await page.click("#unpair-btn");
+  await page.waitForSelector("#pair-btn");
+  await page.click("#pair-btn");
+  await page.waitForFunction(() => /^\d{3} \d{3}$/.test(document.querySelector(".pair-code")?.textContent || ""));
+  const code = await page.textContent(".pair-code");
+  // The demo's pretend PC uses the code after a few seconds; the card notices by itself
+  await page.waitForFunction(() => document.querySelector("#agent-body").textContent.includes("Last checked in"), null, { timeout: 30000 });
+  return `paired with code ${code}`;
+});
 await check("viewing as a parent hides the System row and Users tab", async () => {
   await page.click('[data-tab="overview"]');
   await page.click('.demo-banner [data-as="2"]');
@@ -95,7 +109,8 @@ await check("viewing as a parent hides the System row and Users tab", async () =
   const chips = await page.$$eval("#filters .filter", (c) => c.map((x) => x.textContent).join(","));
   const usersTab = await page.isHidden('[data-tab="users"]');
   const who = await page.textContent("#who-name");
-  if (chips.includes("System") || !usersTab || who !== "mum") throw new Error(`${chips} / users tab hidden: ${usersTab} / ${who}`);
+  const agentCard = await page.isHidden("#agent-card");
+  if (chips.includes("System") || !usersTab || !agentCard || who !== "mum") throw new Error(`${chips} / users tab hidden: ${usersTab} / paired PC card hidden: ${agentCard} / ${who}`);
   return `signed in as ${who}`;
 });
 await check("no errors on the page", async () => {

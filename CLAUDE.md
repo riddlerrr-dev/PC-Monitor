@@ -123,6 +123,10 @@ The machine running Claude Code is the owner's everyday PC and is **only for wri
 
 ```
 app/main.py      create_app() factory; routes on an APIRouter("/api"); Services and CurrentUser dependencies
+app/serve.py     python -m app.serve: the web server and the agent's HTTPS server in one process (one monitor)
+app/agents.py    AgentHub: pairing codes, tokens, the check-in plan, agent events and command acks
+app/agent_api.py The agent API (/agent/v1, Bearer tokens, no cookies), only on AGENT_PORT; 0002-agent-api.md
+app/hubkey.py    The hub's TLS key (never replaced) and certificate; agents pin its SPKI SHA-256
 app/monitor.py   Monitor: the background loop (checks, warnings, shutdowns, reboot detection, alerts)
 app/state.py     Typed monitor state: EnforcementSession, PendingShutdown, ConnectionHealth
 app/policy.py    Pure scheduling rules returning a Decision; no I/O
@@ -154,6 +158,8 @@ agent/scripts/                publish-modes.ps1 (CI), verify-build/install-hello
   monitor (issue #23). In the monitor, PC calls go through `Monitor._pc()` / `_command()`, which give up after
   `pc_call_timeout`; a watchdog alerts admins and fails `/api/health` if checks stop finishing.
 - **CSRF:** state-changing requests need the header `X-Requested-With: pcmonitor`; the front end's `api()` adds it.
+  The agent API is a separate app with no session middleware: agents use only `Authorization: Bearer`, and the web
+  app never accepts it.
 - **SSH:** strict host-key checking (RejectPolicy) unless `SSH_TRUST_FIRST_USE=true`. Each command is sent
   separately so it works whether the PC's default shell is cmd.exe or PowerShell. A real login check (`whoami`)
   runs every `AUTH_CHECK_SECONDS`, not just a port check.

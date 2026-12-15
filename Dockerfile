@@ -40,6 +40,8 @@ COPY --from=version /version.json ./
 
 ENV PATH="/srv/.venv/bin:$PATH" DATA_DIR=/data PYTHONUNBUFFERED=1
 VOLUME /data
-EXPOSE 8080
+# 8080: the dashboard (PORT). 8443: the agent's HTTPS port (AGENT_PORT)
+EXPOSE 8080 8443
 HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request,os;urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\",\"8080\")}/api/health')"
-CMD ["sh", "-c", "exec uvicorn --factory app.main:create_app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers"]
+# Both ports in one process, so there is one monitor (app/serve.py). PORT and AGENT_PORT are read by the app.
+CMD ["python", "-m", "app.serve"]

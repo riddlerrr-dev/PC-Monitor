@@ -15,6 +15,8 @@ services:
     environment:
       # Set here so that a copied env file can't put the test hub on the real hub's port.
       PORT: "8081"
+      # Both hubs use host networking on the same machine, so the test hub's agent port differs too (real: 8443).
+      AGENT_PORT: "8444"
       # Likewise here, so the test hub is always marked as one, whatever .env.test says.
       INSTANCE_LABEL: "TEST"
     network_mode: host

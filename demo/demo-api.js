@@ -28,7 +28,10 @@
     "monitor_started": "Monitor started",
     "monitor_stalled": "Monitor not responding",
     "server_updated": "Server updated",
-    "message_sent": "Message sent"
+    "message_sent": "Message sent",
+    "agent_paired": "PC paired",
+    "agent_unpaired": "PC unpaired",
+    "pairing_code_cancelled": "Pairing code cancelled"
   }/*END*/;
   const EVENT_CATEGORIES = /*EVENT_CATEGORIES*/{
     "warning": "enforcement",
@@ -49,6 +52,9 @@
     "monitor_started": "system",
     "monitor_stalled": "system",
     "server_updated": "system",
+    "agent_paired": "system",
+    "agent_unpaired": "system",
+    "pairing_code_cancelled": "system",
     "message_sent": "messages",
     "power_on": "power",
     "power_off": "power"
@@ -107,6 +113,8 @@
     spans: [],  // [start, end, "on" | "on_no_ssh" | "unknown"], in seconds; everything else is "off"
     me: 1,      // signed-in user id, or null when signed out
     live: { onSince: null, offAt: null },  // the PC right now
+    // The paired PC (app/agents.py). A code made in the demo is "used" by a pretend PC a few seconds later.
+    agent: { pc: { id: 1, paired_at: nowS() - 20 * 86400, version: "0.1.0", checkedIn: true }, code: null, nextId: 2 },
   };
   const addEvent = (ts, type, message, user = null) => db.events.push({ id: db.nextEventId++, ts: Math.round(ts), type, message, user });
   const user = () => db.users.find((u) => u.id === db.me) || null;
@@ -317,6 +325,22 @@
     return new Date(at(d, h, m) * 1000).toISOString();
   };
 
+  const FINGERPRINT = "3F2A 9C1B 77D0 E4A5 0B6E 92C3 D18F 4A07 6E5B C219 8D3F A0E4 57B1 2C96 E803 F4D2";
+  function agents() {
+    const a = db.agent, now = nowS();
+    if (a.code && a.code.expires_at <= now) a.code = null;
+    if (a.code && now - a.code.made >= 8) {  // the pretend PC types the code in
+      a.pc = { id: a.nextId++, paired_at: now, version: null, checkedIn: false };
+      a.code = null;
+      addEvent(now, "agent_paired", "PC paired");
+    }
+    if (a.pc && !a.pc.checkedIn && now - a.pc.paired_at >= 5) Object.assign(a.pc, { version: "0.1.0", checkedIn: true });
+    const pc = a.pc && { id: a.pc.id, name: "Gaming PC", paired_at: a.pc.paired_at, version: a.pc.version,
+      last_checkin: a.pc.checkedIn ? now - (now % POLL) : null, agent_clock: null };
+    return { pc, code: a.code && { code: a.code.code, expires_at: a.code.expires_at }, can_pair: !(a.pc && a.pc.checkedIn),
+      fingerprint: FINGERPRINT, port: 8443, problems: [] };
+  }
+
   function route(method, path, q, body) {
     const me = user();
     const who = me ? me.username : null;
@@ -403,6 +427,19 @@
       }
       case "POST /test-notification":
         return [502, { detail: "The demo doesn't send notifications" }];
+      case "GET /agents":
+        return me.is_admin ? [200, agents()] : [403, { detail: "Admins only" }];
+      case "POST /agents/pairing-code": {
+        if (!me.is_admin) return [403, { detail: "Admins only" }];
+        if (!agents().can_pair) return [409, { detail: "A PC is already paired with this hub. Unpair it first." }];
+        const code = String(Math.floor(Math.random() * 1e6)).padStart(6, "0");
+        db.agent.code = { code, expires_at: nowS() + 600, made: nowS() };
+        return [200, { code, expires_at: db.agent.code.expires_at }];
+      }
+      case "DELETE /agents/pairing-code":
+        if (!me.is_admin) return [403, { detail: "Admins only" }];
+        db.agent.code = null;
+        return [200, { ok: true }];
       case "POST /me/password":
         return [200, { ok: true }];
       case "GET /users":
@@ -415,6 +452,14 @@
     }
     let m = path.match(/^\/users\/(\d+)\/password$/);
     if (m && method === "POST") return me.is_admin ? [200, { ok: true }] : [403, { detail: "Admins only" }];
+    m = path.match(/^\/agents\/(\d+)$/);
+    if (m && method === "DELETE") {
+      if (!me.is_admin) return [403, { detail: "Admins only" }];
+      if (!db.agent.pc || db.agent.pc.id !== +m[1]) return [404, { detail: "That PC isn't paired" }];
+      db.agent.pc = null;
+      addEvent(nowS(), "agent_unpaired", "PC unpaired", who);
+      return [200, { ok: true }];
+    }
     m = path.match(/^\/users\/(\d+)$/);
     if (m && method === "DELETE") {
       if (!me.is_admin) return [403, { detail: "Admins only" }];
