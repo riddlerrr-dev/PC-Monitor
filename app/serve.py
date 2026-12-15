@@ -81,12 +81,17 @@ async def run_agent(agent: Server, hub: AgentHub) -> None:
         )
 
 
+def stop_all(servers: list[Server]) -> None:
+    """What SIGTERM and SIGINT do: ask every server to finish. The web server's lifespan then stops the monitor."""
+    for s in servers:
+        s.should_exit = True
+
+
 async def serve(web: Server, agent: Server | None, hub: AgentHub, handle_signals: bool = True) -> None:
     servers = [s for s in (web, agent) if s is not None]
 
     def stop() -> None:
-        for s in servers:
-            s.should_exit = True
+        stop_all(servers)
 
     if handle_signals:
         loop = asyncio.get_running_loop()
