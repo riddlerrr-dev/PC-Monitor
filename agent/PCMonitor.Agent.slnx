@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PCMonitor.Agent/PCMonitor.Agent.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PCMonitor.Agent.Tests/PCMonitor.Agent.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -27,7 +27,7 @@ package = false
 [tool.ruff]
 line-length = 120
 target-version = "py313"
-extend-exclude = ["app/static/vendor"]
+extend-exclude = ["app/static/vendor", "agent"]  # the Windows agent is C#, with its own CI job
 
 [tool.ruff.lint]
 # pycodestyle, pyflakes, isort, pyupgrade, bugbear, simplify, naming, comprehensions, return

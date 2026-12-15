@@ -12,3 +12,6 @@ demo-data/
 node_modules/
 test-data/
 www/
+agent/**/bin/
+agent/**/obj/
+agent-out/

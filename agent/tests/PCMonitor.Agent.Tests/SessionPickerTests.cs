@@ -1,0 +1,65 @@
+namespace PCMonitor.Agent.Tests;
+
+public class SessionPickerTests
+{
+    private static readonly SessionInfo Services = new(0, SessionState.Disconnected, "");
+
+    [Fact]
+    public void ShowsToThePersonAtTheScreen()
+    {
+        var child = new SessionInfo(1, SessionState.Active, "Child");
+        Assert.Equal(child, SessionPicker.AtScreen([Services, child], consoleSessionId: 1));
+    }
+
+    [Fact]
+    public void NobodySignedInAtTheSignInScreen()
+    {
+        var signInScreen = new SessionInfo(1, SessionState.Connected, "");
+        Assert.Null(SessionPicker.AtScreen([Services, signInScreen], consoleSessionId: 1));
+    }
+
+    [Fact]
+    public void NoSessionAttachedToTheScreen()
+    {
+        var child = new SessionInfo(1, SessionState.Active, "Child");
+        Assert.Null(SessionPicker.AtScreen([Services, child], SessionPicker.NoConsoleSession));
+    }
+
+    [Fact]
+    public void FastUserSwitchingPicksWhoeverIsAtTheScreen()
+    {
+        var child = new SessionInfo(1, SessionState.Disconnected, "Child");
+        var parent = new SessionInfo(2, SessionState.Active, "Parent");
+        Assert.Equal(parent, SessionPicker.AtScreen([Services, child, parent], consoleSessionId: 2));
+    }
+
+    [Fact]
+    public void SwitchingBackPicksTheChildAgain()
+    {
+        var child = new SessionInfo(1, SessionState.Active, "Child");
+        var parent = new SessionInfo(2, SessionState.Disconnected, "Parent");
+        Assert.Equal(child, SessionPicker.AtScreen([Services, child, parent], consoleSessionId: 1));
+    }
+
+    [Fact]
+    public void RemoteDesktopSessionIsIgnored()
+    {
+        var console = new SessionInfo(1, SessionState.Active, "Child");
+        var remote = new SessionInfo(3, SessionState.Active, "Admin");
+        Assert.Equal(console, SessionPicker.AtScreen([Services, remote, console], consoleSessionId: 1));
+    }
+
+    [Fact]
+    public void ScreenSessionMissingFromTheList()
+    {
+        var child = new SessionInfo(1, SessionState.Active, "Child");
+        Assert.Null(SessionPicker.AtScreen([Services, child], consoleSessionId: 5));
+    }
+
+    [Fact]
+    public void ActiveButWithoutAUserName()
+    {
+        var odd = new SessionInfo(1, SessionState.Active, "  ");
+        Assert.Null(SessionPicker.AtScreen([Services, odd], consoleSessionId: 1));
+    }
+}
