@@ -41,16 +41,17 @@ file, trimmed.
 
 ### Publish modes, measured with the hello-world
 
-Sizes are from the CI run's summary (debug symbols excluded). Memory is the installed service on the test laptop
+Sizes are from CI (run 49443235577, .NET SDK 10.0.405; debug symbols excluded). The AOT and trimmed builds gave no
+trim or AOT warnings. Memory is the installed service on the test laptop
 after 5 minutes idle (`Get-Process` working set and private bytes).
 
 | Mode | Files | Size on disk | Working set | Private bytes |
 |---|---:|---:|---:|---:|
-| Framework-dependent (baseline only: needs a .NET runtime, which we won't install) | *TBC* | *TBC* | n/a | n/a |
-| Self-contained | *TBC* | *TBC* | *TBC* | *TBC* |
-| Self-contained, single file | *TBC* | *TBC* | *TBC* | *TBC* |
-| Single file, trimmed | *TBC* | *TBC* | *TBC* | *TBC* |
-| **Native AOT** | *TBC* | *TBC* | *TBC* | *TBC* |
+| Framework-dependent (baseline only: needs a .NET runtime, which we won't install) | 35 | 2.3 MB | n/a | n/a |
+| Self-contained | 222 | 79.0 MB | *TBC* | *TBC* |
+| Self-contained, single file | 1 | 72.4 MB | *TBC* | *TBC* |
+| Single file, trimmed | 1 | 13.3 MB | *TBC* | *TBC* |
+| **Native AOT** | 1 | **3.3 MB** | *TBC* | *TBC* |
 
 ## How the agent meets each requirement
 
