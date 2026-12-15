@@ -81,7 +81,8 @@ $rows = foreach ($mode in $Modes) {
 }
 
 Remove-Item -Recurse -Force $scratch -ErrorAction SilentlyContinue
-$rows | Format-Table -AutoSize | Out-String | Write-Host
+# A list, not a table, so the log shows the hashes in full.
+$rows | Format-List | Out-String | Write-Host
 
 if ($Summary) {
     $md = @(

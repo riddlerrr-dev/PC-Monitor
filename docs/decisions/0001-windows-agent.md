@@ -1,6 +1,6 @@
 # 0001: Runtime and design for the Windows agent
 
-- **Status:** accepted 2026-12-15. Measurements from the hello-world are filled in below.
+- **Status:** accepted 2026-12-15, and confirmed by the hello-world's measurements and laptop tests below.
 - **Issue:** #14. **Builds on this:** #15 (hub API and pairing), #16 (service), #17 (enforcement), #19 (installer).
 
 ## Context
@@ -41,17 +41,20 @@ file, trimmed.
 
 ### Publish modes, measured with the hello-world
 
-Sizes are from CI (run 49443235577, .NET SDK 10.0.405; debug symbols excluded). The AOT and trimmed builds gave no
+Sizes are from CI (runs 49443235577 and 49443683704, .NET SDK 10.0.405; debug symbols excluded). The AOT and trimmed builds gave no
 trim or AOT warnings. Memory is the installed service on the test laptop
 after 5 minutes idle (`Get-Process` working set and private bytes).
 
 | Mode | Files | Size on disk | Working set | Private bytes |
 |---|---:|---:|---:|---:|
 | Framework-dependent (baseline only: needs a .NET runtime, which we won't install) | 35 | 2.3 MB | n/a | n/a |
-| Self-contained | 222 | 79.0 MB | *TBC* | *TBC* |
-| Self-contained, single file | 1 | 72.4 MB | *TBC* | *TBC* |
-| Single file, trimmed | 1 | 13.3 MB | *TBC* | *TBC* |
-| **Native AOT** | 1 | **3.3 MB** | *TBC* | *TBC* |
+| Self-contained | 222 | 79.0 MB | 31.6 MB | 9.5 MB |
+| Self-contained, single file | 1 | 72.4 MB | 32.7 MB | 9.9 MB |
+| Single file, trimmed | 1 | 13.3 MB | 26.3 MB | 8.3 MB |
+| **Native AOT** | 1 | **3.3 MB** | **10.9 MB** | **4.9 MB** |
+
+**Native AOT is confirmed.** It is the smallest build by far: a quarter of the trimmed build's size, and under half its
+memory. It gave no build warnings, and Defender didn't react to it.
 
 ## How the agent meets each requirement
 
@@ -89,8 +92,7 @@ from the sign-in screen (Shift + Restart, then Startup Settings) without an admi
 
 `WTSSendMessageW` (`wtsapi32.dll`), called from the service for one session, with `bWait = false`, so the service
 never waits for the message to be closed. It's part of Windows itself, unlike `msg.exe`, which Windows Home doesn't
-have. Whether it also works in Safe Mode is checked on the test laptop (results below). If it didn't, the fallback
-would be the session helper below.
+have. It also works in Safe Mode and Safe Mode with Networking (results below).
 
 **Which session gets it:** the **session at the physical screen**, as given by `WTSGetActiveConsoleSessionId()`.
 It must also be in the `WTSActive` state and have a user name.
@@ -159,7 +161,8 @@ Native AOT gives a single exe that needs no .NET runtime (figures above). CI's "
 `windows-latest` does the following:
 
 1. Checks the formatting, builds and runs the unit tests.
-2. Publishes the agent and records each build's size and SHA-256.
+2. Publishes the Native AOT build and records its size and SHA-256. Run `scripts/publish-modes.ps1` without `-Modes`
+   to compare all five modes again.
 3. Uploads the build with the install scripts.
 
 ### TLS pinning (for #15)
@@ -180,11 +183,11 @@ What happened with the unsigned hello-world on the test laptop:
 
 | Check | Result |
 |---|---|
-| Defender real-time protection on | *TBC* |
-| Defender detections after copying, installing and running (`Get-MpThreatDetection`) | *TBC* |
-| Defender custom scan of the build folder | *TBC* |
-| Smart App Control state (`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy\VerifiedAndReputablePolicyState`: 0 off, 1 on, 2 evaluation) | *TBC* |
-| SmartScreen: exe given the internet mark, opened from Explorer | *TBC* |
+| Defender real-time protection on | Yes (signatures from 13 December 2026) |
+| Defender detections after copying, installing and running (`Get-MpThreatDetection`) | None, for any of the publish modes |
+| Defender custom scan of the build folder | No detections, with all five builds in the folder |
+| Smart App Control state (`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy\VerifiedAndReputablePolicyState`: 0 off, 1 on, 2 evaluation) | **2, evaluation.** It watches but doesn't block, so the agent ran. Windows may turn it on by itself later, and then unsigned programs are blocked |
+| SmartScreen: exe given the internet mark, opened from Explorer | "Windows protected your PC", application `smartscreen-test.exe`, **Unknown publisher**. **Run anyway** (under More info) worked. A downloaded unsigned installer will get the same warning |
 
 If Smart App Control is on, it blocks unsigned programs outright, which would make code signing urgent.
 
@@ -244,15 +247,21 @@ This shape is for illustration only; #15 designs the real API:
 
 ## Results on the test laptop
 
+Tested on 15 December 2026 on the test laptop: Windows 11 **Pro** 22H2 (10.0.22621), with `Child` a standard user.
+The service was installed from CI run 49443683704 after its build hash was checked. `WTSSendMessage` is part of
+Windows Home too, but this laptop isn't Home, so the Home checks are left to #17 ("Warnings and messages show for
+`Child` on Windows Home").
+
+
 | Check | Result |
 |---|---|
-| Starts on boot (event-log start time compared with `LastBootUpTime`) | *TBC* |
-| Message reaches `Child` (standard user) | *TBC* |
-| Fast user switching: message goes to the session at the screen | *TBC* |
-| Restarts after its process is killed | *TBC* |
-| Starts in Safe Mode, and the message reaches `Child` | *TBC* |
-| Starts in Safe Mode with Networking, and the message reaches `Child` | *TBC* |
-| Uninstall leaves nothing behind | *TBC* |
+| Starts on boot (event-log start time compared with `LastBootUpTime`) | Yes: Windows started at 01:20:30 and the service at 01:20:56, **26 seconds** later |
+| Message reaches `Child` (standard user) | Yes: shown to `Child` in session 2, seen on screen |
+| Fast user switching: message goes to the session at the screen | Yes: `Admin` (session 1), then **Switch user** to `Child` (session 2); both got the message once, and nothing more on switching back. `Child`'s switched-away session showed as disconnected |
+| Restarts after its process is killed | Yes: `Stop-Process -Force`, back **5.1 s** later; the System log records the recovery action |
+| Starts in Safe Mode, and the message reaches `Child` | Yes: started 13 seconds after boot; message shown to `Child` and seen on screen |
+| Starts in Safe Mode with Networking, and the message reaches `Child` | Yes: started 14 seconds after boot (`SafeBoot\Option\OptionValue` = 2, checked on screen); message shown to `Child` and seen on screen. `WTSSendMessage` works in both Safe Modes, so no fallback is needed |
+| Uninstall leaves nothing behind | Yes: no service, process, Safe Mode keys, event-log source, `C:\Program Files\PC Monitor` or `C:\ProgramData\PCMonitor` |
 
 ## Open questions (not decided here)
 

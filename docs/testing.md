@@ -253,7 +253,7 @@ Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMoni
 
 ### Checks
 
-1. **Starts on boot.** Run `Restart-Computer -Force`. Use a restart, not Shut down: with Fast Startup on, Shut down
+1. **Starts on boot.** Run `shutdown.exe /r /t 5`, which gives SSH time to return. Use a restart, not Shut down: with Fast Startup on, Shut down
    hibernates services instead of stopping them. Afterwards, compare `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`
    with the "test service started" event. It should be within a minute or so.
 2. **Message to `Child`.** At the laptop, sign in as `Child` (a standard user). A "PC Monitor (test)" box appears
@@ -263,10 +263,11 @@ Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMoni
 4. **Restarts if killed.** `Stop-Process -Name PCMonitor.Agent -Force`, wait 10 seconds, then
    `Get-Service PCMonitorAgent` shows **Running**.
 5. **Memory.** After 5 minutes idle:
-   `Get-Process PCMonitor.Agent | Select-Object WorkingSet64, PrivateMemorySize64`. To compare publish modes,
-   uninstall, then install another mode's folder (`.\self-contained`, `.\single-file`, `.\single-file-trimmed`) with
-   that mode's build hash. The framework-dependent build needs a .NET runtime, which the laptop doesn't have, so it
-   isn't installed.
+   `Get-Process PCMonitor.Agent | Select-Object WorkingSet64, PrivateMemorySize64`. CI builds only Native AOT. To compare
+   publish modes again, remove `-Modes aot` from the publish step in `ci.yml` on a branch. Then, for each mode's
+   folder (`.\self-contained`, `.\single-file`, `.\single-file-trimmed`), uninstall and install it with that mode's
+   build hash. The framework-dependent build needs a .NET runtime, which the laptop doesn't have, so it isn't
+   installed.
 6. **Antivirus.**
 
    ```powershell
@@ -292,23 +293,25 @@ Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMoni
    `Copy-Item .\aot .\aot-check -Recurse`, then `icacls.exe .\aot-check\SHA256SUMS /setowner Child`. Then
    `powershell -ExecutionPolicy Bypass -File .\verify-build.ps1 -BuildFolder .\aot-check -Sha256 <aot build hash>`
    must fail with "owned by …\Child". Afterwards, `Remove-Item -Recurse .\aot-check`.
-8. **Safe Mode.** SSH doesn't work in Safe Mode, so do this at the laptop. Both accounts need their **password**,
-   because a PIN doesn't work in Safe Mode. In PowerShell as administrator:
+8. **Safe Mode.** This uses a one-time Safe Mode boot entry, so the restart afterwards goes back to normal by
+   itself and nothing has to be run in Safe Mode. Over `ssh test-pc`, in PowerShell as administrator:
 
    ```powershell
-   bcdedit /set "{current}" safeboot minimal              # then repeat the whole check with: safeboot network
-   Restart-Computer -Force
+   $out = bcdedit.exe /copy "{current}" /d "PC Monitor Safe Mode test" | Out-String
+   $entry = [regex]::Match($out, '\{[0-9a-fA-F-]{36}\}').Value
+   bcdedit.exe /set $entry safeboot minimal               # later: safeboot network, for Safe Mode with Networking
+   bcdedit.exe /bootsequence $entry                       # use it for the next start only
+   shutdown.exe /r /t 5
    ```
 
-   Sign in as `Child`: the message appears. Sign out, sign in as `Admin`, and in PowerShell as administrator:
+   SSH doesn't work in Safe Mode, so the rest is at the laptop. Sign in as `Child`; a PIN doesn't work in Safe Mode,
+   so use the password if it has one. The message should appear. Both modes say "Safe Mode" in the corners; to tell
+   them apart, run `reg query HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Option /v OptionValue` in a Command
+   Prompt (`0x1` = Safe Mode, `0x2` = with Networking). Restart from the Start menu to go back to normal.
 
-   ```powershell
-   Get-Service PCMonitorAgent                             # Running
-   bcdedit /deletevalue "{current}" safeboot              # back to normal start-up
-   Restart-Computer -Force
-   ```
-
-   If the laptop keeps starting in Safe Mode, run that `bcdedit /deletevalue` line again as `Admin`.
+   Repeat with `safeboot network` (the same `$entry`, `bcdedit.exe /set $entry safeboot network` and
+   `/bootsequence` again). Afterwards, over SSH, check the event log and delete the entry with
+   `bcdedit.exe /delete $entry`.
 
 ### Remove
 
