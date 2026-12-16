@@ -6,14 +6,32 @@ using Microsoft.Extensions.Logging;
 
 namespace PCMonitor.Agent.Tests;
 
-/// <summary>A clock the tests move by hand.</summary>
+/// <summary>
+/// Time the tests move by hand: the PC's clock (<see cref="Now"/>), and the counter that setting the clock doesn't
+/// change (<see cref="Counter"/>: time since Windows started, as <see cref="AgentTime"/> gives it).
+/// </summary>
 internal sealed class ManualTime(DateTimeOffset start) : TimeProvider
 {
     public DateTimeOffset Now { get; set; } = start;
 
+    /// <summary>As if Windows had started 30 seconds ago, so the agent's start counts as the PC switching on.</summary>
+    public TimeSpan Counter { get; set; } = TimeSpan.FromSeconds(30);
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
     public override DateTimeOffset GetUtcNow() => Now;
 
-    public void Advance(TimeSpan by) => Now += by;
+    public override long GetTimestamp() => Counter.Ticks;
+
+    /// <summary>Time passes: the clock and the counter both move on.</summary>
+    public void Advance(TimeSpan by)
+    {
+        Now += by;
+        Counter += by;
+    }
+
+    /// <summary>Someone sets the PC's clock: only the clock changes.</summary>
+    public void SetClock(DateTimeOffset to) => Now = to;
 }
 
 /// <summary>Randomness that always gives the same value; 0.5 means no jitter at all.</summary>
@@ -23,7 +41,7 @@ internal sealed class FixedRandom(double value) : Random
 }
 
 /// <summary>Collects every log message, so tests can check what was (and wasn't) logged.</summary>
-internal sealed class CapturedLog : ILogger<AgentWorker>, ILogger<NetworkWatch>
+internal sealed class CapturedLog : ILogger<AgentWorker>, ILogger<NetworkWatch>, ILogger<ScreenMessenger>
 {
     public List<(LogLevel Level, string Message)> Entries { get; } = [];
 
@@ -73,6 +91,18 @@ internal sealed class TempFolder : IDisposable
 
 internal static class TestFiles
 {
+    private static readonly SecurityIdentifier Me = WindowsIdentity.GetCurrent().User!;
+
+    /// <summary>
+    /// The owner rule as on the PC (SYSTEM and Administrators), plus whoever runs the tests: on a development PC the
+    /// tests aren't elevated, so the files they make are owned by the developer.
+    /// </summary>
+    public static FileTrust Trust { get; } = new(
+        [new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), Me],
+        $"{FileTrust.FileSddl}(A;;FA;;;{Me.Value})");
+
+    public static StateStore Store(string folder) => new(folder, Trust);
+
     /// <summary>The shared sample plan, a real plan from the hub (tests/test_agent_plan_fixture.py).</summary>
     public static byte[] SamplePlan() =>
         File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "fixtures", "plan.json"));

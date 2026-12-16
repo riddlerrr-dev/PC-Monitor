@@ -35,7 +35,7 @@ internal sealed class WtsSessionApi : ISessionApi
         }
     }
 
-    public int SendMessage(uint sessionId, string title, string message)
+    public int SendMessage(uint sessionId, string title, string message, int timeoutSeconds)
     {
         const uint style = NativeMethods.MbOk | NativeMethods.MbIconInformation
             | NativeMethods.MbSetForeground | NativeMethods.MbTopmost;
@@ -47,7 +47,7 @@ internal sealed class WtsSessionApi : ISessionApi
             message,
             (uint)(message.Length * sizeof(char)),
             style,
-            timeout: 0,
+            timeout: (uint)Math.Max(1, timeoutSeconds),
             out _,
             wait: false);
         return sent ? 0 : Marshal.GetLastPInvokeError();

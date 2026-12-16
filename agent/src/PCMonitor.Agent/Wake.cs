@@ -14,6 +14,32 @@ internal sealed class WakeSignal : IDisposable
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly Lock _lock = new();
     private (TimeSpan Delay, string Reason)? _pending;
+    private bool _resumed;
+
+    /// <summary>
+    /// The PC has resumed from sleep or Fast Startup: enforcement starts a new session (#17), and it checks in at once.
+    /// Kept apart from the check-in request, so a resume is never lost when several requests become one.
+    /// </summary>
+    public void Resumed()
+    {
+        lock (_lock)
+        {
+            _resumed = true;
+        }
+
+        CheckInSoon(TimeSpan.Zero, "resume");
+    }
+
+    /// <summary>Whether the PC has resumed since the last call.</summary>
+    public bool TakeResumed()
+    {
+        lock (_lock)
+        {
+            var resumed = _resumed;
+            _resumed = false;
+            return resumed;
+        }
+    }
 
     public void CheckInSoon(TimeSpan delay, string reason)
     {
@@ -55,8 +81,8 @@ internal sealed class WakeSignal : IDisposable
 
 /// <summary>
 /// The Windows service lifetime, plus power events. With Fast Startup on, "Shut down" hibernates the service and
-/// switching on resumes it, so a resume is treated like a start-up: check in straight away
-/// (docs/decisions/0001-windows-agent.md, "Fast Startup").
+/// switching on resumes it, so a resume is treated like a start-up: a new enforcement session, and a check-in
+/// straight away (docs/decisions/0001-windows-agent.md, "Fast Startup").
 /// </summary>
 internal sealed class AgentServiceLifetime : WindowsServiceLifetime
 {
@@ -79,11 +105,22 @@ internal sealed class AgentServiceLifetime : WindowsServiceLifetime
     {
         if (powerStatus is PowerBroadcastStatus.ResumeAutomatic or PowerBroadcastStatus.ResumeSuspend)
         {
-            _wake.CheckInSoon(TimeSpan.Zero, "resume");
+            _wake.Resumed();
         }
 
         return base.OnPowerEvent(powerStatus);
     }
+}
+
+/// <summary>Whether Windows has a network connection at all, behind an interface for tests.</summary>
+internal interface INetworkStatus
+{
+    bool IsAvailable { get; }
+}
+
+internal sealed class WindowsNetworkStatus : INetworkStatus
+{
+    public bool IsAvailable => NetworkInterface.GetIsNetworkAvailable();
 }
 
 /// <summary>The network-change events <see cref="NetworkWatch"/> listens to; separate so tests can make them fail.</summary>

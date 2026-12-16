@@ -28,8 +28,10 @@ Clock = Callable[[], datetime]
 Settings = dict[str, Any]
 
 # Event types an agent may report. Never Changes events (block_off...) or the hub's own System events; later
-# issues add theirs here.
-AGENT_EVENT_TYPES = frozenset({"power_on", "power_on_outside", "warning", "shutdown_sent", "shutdown_failed"})
+# issues add theirs here. clock_wrong (#17): the PC's clock was set back, or was more than 5 minutes off the hub's.
+AGENT_EVENT_TYPES = frozenset(
+    {"power_on", "power_on_outside", "warning", "shutdown_sent", "shutdown_failed", "clock_wrong"}
+)
 
 CODE_SECONDS = 10 * 60  # a pairing code lasts this long
 CODE_WRONG_LIMIT = 5  # wrong codes in total, from anywhere, before the code is cancelled

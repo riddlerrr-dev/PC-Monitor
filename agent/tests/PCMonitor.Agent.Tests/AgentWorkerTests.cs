@@ -18,6 +18,9 @@ public sealed class AgentWorkerTests : IDisposable
     private readonly ManualTime _time = new(Start);
     private readonly WakeSignal _wake = new();
     private readonly FileLog _fileLog;
+    private readonly FakePower _power = new();
+    private readonly FakeScreen _screen = new();
+    private readonly FakeNetwork _network = new();
 
     public AgentWorkerTests()
     {
@@ -43,9 +46,10 @@ public sealed class AgentWorkerTests : IDisposable
         _folder.Dispose();
     }
 
-    private AgentWorker Worker() => new(_log, _data, _hub, _fileLog, _wake, _time, new Backoff(new FixedRandom(0.5)));
+    private AgentWorker Worker() =>
+        new(_log, _data, _hub, _fileLog, _wake, _time, new Backoff(new FixedRandom(0.5)), new AgentParts(_power, _screen, _network), TestFiles.Trust);
 
-    private StateStore Store => new(_folder.Path);
+    private StateStore Store => TestFiles.Store(_folder.Path);
 
     private void Request(string action, string host = "hub.lan", int port = 8444, string? code = Code) =>
         File.WriteAllText(_folder.File(StateStore.RequestFile), new JsonObject
@@ -439,6 +443,327 @@ public sealed class AgentWorkerTests : IDisposable
         Assert.Contains("after", text, StringComparison.Ordinal);
     }
 
+    // ---------- enforcement ----------
+
+    /// <summary>Inside an allowed window of the sample plan (16 December, 13:00 to 22:00 UTC).</summary>
+    private static readonly DateTimeOffset Allowed = new(2026, 12, 16, 15, 0, 0, TimeSpan.Zero);
+
+    private static byte[] PlanWith(string hubTime, Action<JsonObject> change)
+    {
+        var plan = JsonNode.Parse(Plan(hubTime))!.AsObject();
+        change(plan);
+        return Encoding.UTF8.GetBytes(plan.ToJsonString());
+    }
+
+    private void HubSends(Func<byte[]> plan) =>
+        _hub.OnCheckin = (_, _, _) => new CheckinReply(HubStatus.Ok, null, plan());
+
+    private void HubUnreachable() =>
+        _hub.OnCheckin = (_, _, _) => new CheckinReply(HubStatus.Unreachable, "no network", null);
+
+    private void SaveTimeState(DateTimeOffset trusted, bool setBack = false) =>
+        Store.Save(StateStore.TimeFile, new TimeState { Trusted = TrustedClock.Iso(trusted), SetBack = setBack }, AgentJson.Default.TimeState);
+
+    private List<string> EventTypes => _hub.Events.Select(e => e.Type).ToList();
+
+    /// <summary>Steps for a while, as the service loop would, moving time on by each wait.</summary>
+    private async Task RunFor(AgentWorker worker, TimeSpan span)
+    {
+        var end = _time.Counter + span;
+        while (_time.Counter < end)
+        {
+            var wait = await worker.StepAsync(CancellationToken.None);
+            _time.Advance(wait > TimeSpan.Zero ? wait : TimeSpan.FromSeconds(1));
+        }
+    }
+
+    [Fact]
+    public async Task SwitchingOnInAllowedTimeIsReportedAfterTheFirstCheckIn()
+    {
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+
+        await Worker().StepAsync(CancellationToken.None);
+
+        var e = Assert.Single(_hub.Events);
+        Assert.Equal(("power_on", "PC turned on", "2026-12-16T15:00:00Z"), (e.Type, e.Message, e.Time));
+        Assert.Empty(_power.Shutdowns);
+        Assert.Empty(Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events); // sent, so removed
+    }
+
+    [Fact]
+    public async Task SwitchingOnWhileBlockedGivesTheCountdown()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+
+        await Worker().StepAsync(CancellationToken.None);
+
+        Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.Equal("PC turned on while blocked (17:00)", _hub.Events[0].Message);
+        Assert.Equal(60, Assert.Single(_power.Shutdowns).Seconds);
+        Assert.Contains(_screen.Shown, m => m.Text.Contains("blocked", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task OfflineTheSavedPlanIsEnforcedAndEventsWaitForTheHub()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        Store.SavePlan(Plan());
+        SaveTimeState(Start);
+        HubUnreachable();
+        var worker = Worker();
+
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Single(_power.Shutdowns);
+        Assert.Empty(_hub.Events);
+        var waiting = Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events;
+        Assert.Equal(["power_on_outside", "shutdown_sent"], waiting.Select(e => e.Type));
+
+        // Back online: they go to the hub with the times they happened.
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        _wake.CheckInSoon(TimeSpan.Zero, "network");
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.All(_hub.Events, e => Assert.Equal("2026-12-15T17:00:00Z", e.Time));
+    }
+
+    [Fact]
+    public async Task WakingFromSleepIsANewSession()
+    {
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+
+        _time.Advance(TimeSpan.FromHours(8)); // asleep until 23:00, after the window ended at 22:00
+        _wake.Resumed();
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.Equal("PC turned on or woke from sleep outside allowed hours (23:00)", _hub.Events[1].Message);
+        Assert.Single(_power.Shutdowns);
+    }
+
+    [Fact]
+    public async Task ARestartWhileThePCIsOnIsNotAPowerOnButStillEnforces()
+    {
+        _time.Counter = TimeSpan.FromHours(2); // Windows has been up for two hours: an upgrade or a crash recovery
+        Store.SavePairing(StateStoreTests.SamplePairing());
+
+        await Worker().StepAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(_hub.Events, e => e.Type.StartsWith("power_on", StringComparison.Ordinal));
+        Assert.Contains("The agent restarted while the PC was on", _log.All, StringComparison.Ordinal);
+        Assert.Single(_power.Shutdowns); // blocked: the countdown, as normal
+    }
+
+    [Fact]
+    public async Task NoPlanMeansNothingIsEnforcedAndThatIsLoggedOnce()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubUnreachable();
+        var worker = Worker();
+        await RunFor(worker, TimeSpan.FromMinutes(2));
+        Assert.Empty(_power.Shutdowns);
+        Assert.Single(_log.Entries, e => e.Message.StartsWith("No saved plan", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task EnforcementPausedOnlyMonitors()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => PlanWith(TrustedClock.Iso(_time.Now), p => p["enforcement_enabled"] = false));
+        await RunFor(Worker(), TimeSpan.FromMinutes(5));
+        Assert.Empty(_power.Shutdowns);
+        Assert.Equal(["power_on_outside"], EventTypes);
+    }
+
+    // ---------- the clock ----------
+
+    [Fact]
+    public async Task AClockSetBackOfflineGivesTheCountdown()
+    {
+        // Saved at 15:00 on the 16th, which is allowed; the PC's clock now says 2009, and there's no network.
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        Store.SavePlan(Plan(TrustedClock.Iso(Allowed)));
+        SaveTimeState(Allowed);
+        _time.Now = new DateTimeOffset(2009, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        _network.IsAvailable = false;
+        HubUnreachable();
+
+        await Worker().StepAsync(CancellationToken.None);
+
+        Assert.Single(_power.Shutdowns);
+        var waiting = Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events;
+        Assert.Equal(["clock_wrong", "power_on_outside", "shutdown_sent"], waiting.Select(e => e.Type));
+        Assert.Equal("PC turned on, but its clock looked wrong", waiting[1].Message);
+        Assert.True(Store.Load(StateStore.TimeFile, AgentJson.Default.TimeState, out _)!.SetBack); // a restart won't clear it
+    }
+
+    [Fact]
+    public async Task AFlatClockBatteryWithANetworkWaitsForTheHubThenGivesTheCountdown()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        Store.SavePlan(Plan(TrustedClock.Iso(Allowed)));
+        SaveTimeState(Allowed);
+        _time.Now = new DateTimeOffset(2009, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        HubUnreachable();
+        var worker = Worker();
+
+        await RunFor(worker, AgentWorker.WaitForHub - TimeSpan.FromSeconds(10));
+        Assert.Empty(_power.Shutdowns);
+        Assert.Contains("waiting up to 3 minutes for the hub's time", _log.All, StringComparison.Ordinal);
+
+        await RunFor(worker, TimeSpan.FromSeconds(20));
+        Assert.Single(_power.Shutdowns);
+    }
+
+    [Fact]
+    public async Task AFlatClockBatteryIsPutRightByTheHub()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        Store.SavePlan(Plan(TrustedClock.Iso(Allowed)));
+        SaveTimeState(Allowed);
+        _time.Now = new DateTimeOffset(2009, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        HubUnreachable();
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+
+        // The hub answers within the wait: its time decides, and the PC is allowed.
+        HubSends(() => Plan(TrustedClock.Iso(Allowed.AddMinutes(1))));
+        await RunFor(worker, AgentWorker.WaitForHub);
+
+        Assert.Empty(_power.Shutdowns);
+        Assert.Equal(["clock_wrong", "power_on"], EventTypes);
+        Assert.Contains("its time is trusted again", _log.All, StringComparison.Ordinal);
+        Assert.False(Store.Load(StateStore.TimeFile, AgentJson.Default.TimeState, out _)!.SetBack);
+    }
+
+    // ---------- the folder and its files while running ----------
+
+    [Fact]
+    public async Task DeletedFilesAreWrittenBackOnTheirOwnTimerEvenOffline()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        HubUnreachable(); // check-ins now back off, up to 4 minutes
+
+        string[] files = [StateStore.PairingFile, StateStore.PlanFile, StateStore.TimeFile, StateStore.EventsFile, StateStore.ShownFile];
+        foreach (var file in files)
+        {
+            Assert.True(File.Exists(_folder.File(file)), file);
+            File.Delete(_folder.File(file));
+        }
+
+        var checks = _data.Verified;
+        await RunFor(worker, AgentWorker.VerifyEvery + TimeSpan.FromSeconds(2));
+
+        Assert.True(_data.Verified > checks);
+        Assert.All(files, file => Assert.True(File.Exists(_folder.File(file)), file));
+        Assert.Equal(StateStoreTests.SamplePairing(), Store.LoadPairing(out _));
+        Assert.Equal(5, _log.Entries.Count(e => e.Message.Contains("written again from memory", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ALoosenedFolderIsReportedAndItsFilesWrittenBack()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        File.Delete(_folder.File(StateStore.PairingFile));
+        _data.NextCheck = FolderState.Relocked;
+
+        await RunFor(worker, AgentWorker.VerifyEvery + TimeSpan.FromSeconds(2));
+
+        Assert.Contains("had been changed; they have been set back", _log.All, StringComparison.Ordinal);
+        Assert.True(File.Exists(_folder.File(StateStore.PairingFile)));
+    }
+
+    [Fact]
+    public async Task ARequestFoundWhileTheFolderIsLooseIsDeletedUnread()
+    {
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        Request("pair");
+        _data.NextCheck = FolderState.Relocked;
+
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Empty(_hub.Calls);
+        Assert.False(File.Exists(_folder.File(StateStore.RequestFile)));
+        Assert.False(Result().Ok);
+        Assert.Contains("deleted unread", _log.All, StringComparison.Ordinal);
+    }
+
+    // ---------- messages and the plan log ----------
+
+    [Fact]
+    public async Task AMessageIsShownOnceAndAcknowledgedEvenIfTheAckIsLost()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        _hub.AckStatus = HubStatus.Unreachable; // the first acknowledgement is lost
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _hub.AckStatus = HubStatus.Ok;
+        await RunFor(worker, TimeSpan.FromMinutes(2)); // more check-ins, each with the same command
+
+        Assert.Single(_screen.Shown, m => m.Text == "Dinner in 10 minutes");
+        Assert.All(_hub.Acks, a => Assert.Equal((1L, "shown"), a));
+        Assert.True(_hub.Acks.Count >= 2);
+
+        // A restart doesn't show it again either.
+        var again = Worker();
+        await again.StepAsync(CancellationToken.None);
+        Assert.Single(_screen.Shown, m => m.Text == "Dinner in 10 minutes");
+    }
+
+    [Fact]
+    public async Task AMessageWithNobodyAtTheScreenIsAcknowledgedAsNotShown()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        _screen.Result = MessageResult.NobodyThere;
+        await Worker().StepAsync(CancellationToken.None);
+        Assert.Equal([(1L, "not_shown")], _hub.Acks);
+    }
+
+    [Fact]
+    public async Task ExpiredAndUnknownCommandsAreIgnored()
+    {
+        _time.Now = Start.AddHours(1); // the sample message expired at 17:30
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => PlanWith(TrustedClock.Iso(_time.Now), p => p["commands"]!.AsArray().Add(new JsonObject
+        {
+            ["id"] = 2,
+            ["type"] = "a_future_command",
+            ["expires_at"] = "2026-12-15T19:00:00Z",
+        })));
+        var worker = Worker();
+        await RunFor(worker, TimeSpan.FromMinutes(2));
+        Assert.Empty(_hub.Acks);
+        Assert.DoesNotContain(_screen.Shown, m => m.Text == "Dinner in 10 minutes");
+        Assert.Single(_log.Entries, e => e.Message.Contains("a_future_command", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ThePlanIsLoggedOnlyWhenItReallyChanges()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        var warnings = new JsonArray(15, 5, 1);
+        HubSends(() => PlanWith(TrustedClock.Iso(_time.Now), p => p["warnings"] = warnings.DeepClone()));
+        var worker = Worker();
+        await RunFor(worker, TimeSpan.FromMinutes(3));
+        Assert.Single(_log.Entries, e => e.Message.StartsWith("Got a plan from the hub", StringComparison.Ordinal));
+        Assert.DoesNotContain("The plan changed", _log.All, StringComparison.Ordinal);
+
+        warnings = new JsonArray(10, 1);
+        await RunFor(worker, TimeSpan.FromMinutes(1));
+        Assert.Single(_log.Entries, e => e.Message == "The plan changed: the warnings");
+    }
+
     // ---------- fakes ----------
 
     private sealed class FakeFolder(string path) : IDataFolder
@@ -447,10 +772,23 @@ public sealed class AgentWorkerTests : IDisposable
         public string? Problem { get; set; }
         public int Attempts { get; private set; }
 
+        /// <summary>What the next <see cref="Verify"/> finds; after it the folder is locked again.</summary>
+        public FolderState NextCheck { get; set; } = FolderState.Locked;
+
+        public int Verified { get; private set; }
+
         public LockdownResult Secure()
         {
             Attempts++;
             return Problem is null ? new LockdownResult(true, true, 0, null) : LockdownResult.Failed(Problem);
+        }
+
+        public FolderCheck Verify()
+        {
+            Verified++;
+            var state = NextCheck;
+            NextCheck = FolderState.Locked;
+            return new FolderCheck(state, state == FolderState.Locked ? null : "changed by a test");
         }
 
         public void Empty()
@@ -485,6 +823,48 @@ public sealed class AgentWorkerTests : IDisposable
             PinsSeen.Add(pin);
             Bodies.Add(body);
             return Task.FromResult(OnCheckin(hub, pin, token));
+        }
+
+        /// <summary>Every event the hub stored, in order.</summary>
+        public List<AgentEvent> Events { get; } = [];
+
+        public int EventCalls { get; private set; }
+
+        public Func<IReadOnlyList<AgentEvent>, EventsReply>? OnEvents { get; set; }
+
+        public List<(long Id, string Result)> Acks { get; } = [];
+
+        public HubStatus AckStatus { get; set; } = HubStatus.Ok;
+
+        public Task<EventsReply> SendEventsAsync(
+            HubAddress hub, string pin, string token, IReadOnlyList<AgentEvent> events, CancellationToken cancellationToken)
+        {
+            EventCalls++;
+            if (OnEvents is not null)
+            {
+                return Task.FromResult(OnEvents(events));
+            }
+
+            var results = new List<EventResult>();
+            foreach (var e in events)
+            {
+                var known = Events.Any(x => x.Id == e.Id);
+                if (!known)
+                {
+                    Events.Add(e);
+                }
+
+                results.Add(new EventResult { Id = e.Id, Status = known ? "duplicate" : "stored" });
+            }
+
+            return Task.FromResult(new EventsReply(HubStatus.Ok, null, results));
+        }
+
+        public Task<HubStatus> AckAsync(
+            HubAddress hub, string pin, string token, long commandId, string result, CancellationToken cancellationToken)
+        {
+            Acks.Add((commandId, result));
+            return Task.FromResult(AckStatus);
         }
     }
 }

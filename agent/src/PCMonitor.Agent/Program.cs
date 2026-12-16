@@ -20,7 +20,7 @@ var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSetti
     ContentRootPath = AppContext.BaseDirectory,
 });
 
-var fileLog = new FileLog(TimeProvider.System);
+var fileLog = new FileLog(new AgentTime());
 builder.Services.AddSingleton(fileLog);
 
 builder.Services.AddWindowsService(options => options.ServiceName = AgentInfo.ServiceName);
@@ -40,14 +40,27 @@ builder.Logging.AddProvider(new SafeEventLog(new EventLogSettings
 builder.Logging.AddFilter<SafeEventLog>(level => level >= LogLevel.Information);
 builder.Logging.AddProvider(fileLog);
 
-builder.Services.AddSingleton(TimeProvider.System);
+// The PC's clock, and a counter that setting the clock doesn't change (docs/decisions/0004-agent-enforcement.md).
+builder.Services.AddSingleton<TimeProvider, AgentTime>();
 builder.Services.AddSingleton<WakeSignal>();
 builder.Services.AddSingleton<IDataFolder>(new DataFolder(DataFolder.DefaultPath));
 builder.Services.AddSingleton<IHubApi, HubClient>();
 builder.Services.AddSingleton(_ => new Backoff(Random.Shared));
 builder.Services.AddSingleton<INetworkEvents, WindowsNetworkEvents>();
 builder.Services.AddHostedService<NetworkWatch>();
-builder.Services.AddHostedService<AgentWorker>();
+builder.Services.AddSingleton(services => new AgentParts(
+    new WindowsPower(),
+    new ScreenMessenger(new PCMonitor.Agent.Native.WtsSessionApi(), services.GetRequiredService<ILogger<ScreenMessenger>>()),
+    new WindowsNetworkStatus()));
+builder.Services.AddHostedService(services => new AgentWorker(
+    services.GetRequiredService<ILogger<AgentWorker>>(),
+    services.GetRequiredService<IDataFolder>(),
+    services.GetRequiredService<IHubApi>(),
+    services.GetRequiredService<FileLog>(),
+    services.GetRequiredService<WakeSignal>(),
+    services.GetRequiredService<TimeProvider>(),
+    services.GetRequiredService<Backoff>(),
+    services.GetRequiredService<AgentParts>()));
 
 await builder.Build().RunAsync().ConfigureAwait(false);
 return 0;

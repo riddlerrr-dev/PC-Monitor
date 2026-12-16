@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -27,7 +28,7 @@ public class StateStoreTests
     public void APlanIsSavedExactlyAsReceivedWithNoTemporaryFileLeft()
     {
         using var folder = new TempFolder();
-        var store = new StateStore(folder.Path);
+        var store = TestFiles.Store(folder.Path);
         var bytes = TestFiles.SamplePlan();
         store.SavePlan(bytes);
         Assert.Equal(bytes, File.ReadAllBytes(folder.File(StateStore.PlanFile)));
@@ -38,7 +39,7 @@ public class StateStoreTests
     public void TheLastGoodPlanBecomesThePreviousCopy()
     {
         using var folder = new TempFolder();
-        var store = new StateStore(folder.Path);
+        var store = TestFiles.Store(folder.Path);
         var first = PlanAt("2026-12-15T17:00:00Z");
         var second = PlanAt("2026-12-15T17:00:30Z");
         store.SavePlan(first);
@@ -55,7 +56,7 @@ public class StateStoreTests
         File.WriteAllBytes(folder.File(StateStore.PreviousPlanFile), good);
         File.WriteAllText(folder.File(StateStore.PlanFile), "{\"hub_time\": \"2026-12-15T17:");
 
-        var store = new StateStore(folder.Path);
+        var store = TestFiles.Store(folder.Path);
         var loaded = store.LoadPlan(out var problems);
         Assert.NotNull(loaded);
         Assert.Equal(StateStore.PreviousPlanFile, loaded.File);
@@ -70,7 +71,7 @@ public class StateStoreTests
         var good = PlanAt("2026-12-15T17:00:00Z");
         File.WriteAllBytes(folder.File(StateStore.PreviousPlanFile), good);
         File.WriteAllText(folder.File(StateStore.PlanFile), "broken");
-        var store = new StateStore(folder.Path);
+        var store = TestFiles.Store(folder.Path);
         store.LoadPlan(out _);
 
         var next = PlanAt("2026-12-15T17:00:30Z");
@@ -85,7 +86,7 @@ public class StateStoreTests
         // A power cut between the two moves of a save leaves only the previous copy.
         using var folder = new TempFolder();
         File.WriteAllBytes(folder.File(StateStore.PreviousPlanFile), TestFiles.SamplePlan());
-        var loaded = new StateStore(folder.Path).LoadPlan(out var problems);
+        var loaded = TestFiles.Store(folder.Path).LoadPlan(out var problems);
         Assert.Equal(StateStore.PreviousPlanFile, loaded?.File);
         Assert.Empty(problems);
     }
@@ -94,7 +95,7 @@ public class StateStoreTests
     public void NoPlanAtAllIsNotAProblem()
     {
         using var folder = new TempFolder();
-        Assert.Null(new StateStore(folder.Path).LoadPlan(out var problems));
+        Assert.Null(TestFiles.Store(folder.Path).LoadPlan(out var problems));
         Assert.Empty(problems);
     }
 
@@ -104,7 +105,7 @@ public class StateStoreTests
         using var folder = new TempFolder();
         File.WriteAllText(folder.File(StateStore.PlanFile), "x");
         File.WriteAllText(folder.File(StateStore.PreviousPlanFile), "y");
-        Assert.Null(new StateStore(folder.Path).LoadPlan(out var problems));
+        Assert.Null(TestFiles.Store(folder.Path).LoadPlan(out var problems));
         Assert.Equal(2, problems.Count);
     }
 
@@ -112,7 +113,7 @@ public class StateStoreTests
     public void PairingIsSavedAndLoaded()
     {
         using var folder = new TempFolder();
-        var store = new StateStore(folder.Path);
+        var store = TestFiles.Store(folder.Path);
         store.SavePairing(SamplePairing());
         Assert.Equal(SamplePairing(), store.LoadPairing(out var problem));
         Assert.Null(problem);
@@ -128,7 +129,7 @@ public class StateStoreTests
     {
         using var folder = new TempFolder();
         File.WriteAllText(folder.File(StateStore.PairingFile), text);
-        Assert.Null(new StateStore(folder.Path).LoadPairing(out var problem));
+        Assert.Null(TestFiles.Store(folder.Path).LoadPairing(out var problem));
         Assert.NotNull(problem);
         Assert.DoesNotContain("TTTT", problem, StringComparison.Ordinal);
     }
@@ -147,7 +148,7 @@ public class StateStoreTests
         File.WriteAllText(folder.File(StateStore.RequestFile),
             "{\"id\": \"r1\", \"action\": \"pair\", \"host\": \"hub\", \"port\": 8444, \"code\": \"123456\"}",
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
-        var request = new StateStore(folder.Path).TakeRequest(out var problem);
+        var request = TestFiles.Store(folder.Path).TakeRequest(out var problem);
         Assert.Null(problem);
         Assert.Equal("123456", request?.Code);
         Assert.False(File.Exists(folder.File(StateStore.RequestFile)));
@@ -159,7 +160,7 @@ public class StateStoreTests
     {
         using var folder = new TempFolder();
         File.WriteAllText(folder.File(StateStore.RequestFile), "{\"code\": \"123456\"");
-        var request = new StateStore(folder.Path).TakeRequest(out var problem);
+        var request = TestFiles.Store(folder.Path).TakeRequest(out var problem);
         Assert.Null(request);
         Assert.NotNull(problem);
         Assert.DoesNotContain("123456", problem, StringComparison.Ordinal);
@@ -171,7 +172,80 @@ public class StateStoreTests
     {
         using var folder = new TempFolder();
         File.WriteAllText(folder.File("plan.json.tmp"), "half");
-        new StateStore(folder.Path).RemoveLeftovers();
+        TestFiles.Store(folder.Path).RemoveLeftovers();
         Assert.Empty(Directory.GetFiles(folder.Path));
+    }
+
+    /// <summary>The rule as on the PC, minus Administrators: files the tests make (elevated or not) then break it.</summary>
+    private static StateStore SystemOnly(string folder) =>
+        new(folder, new FileTrust([new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)], FileTrust.FileSddl));
+
+    [Fact]
+    public void AFileNotOwnedBySystemOrAdministratorsIsIgnored()
+    {
+        using var folder = new TempFolder();
+        TestFiles.Store(folder.Path).SavePairing(SamplePairing());
+        var pairing = SystemOnly(folder.Path).LoadPairing(out var problem);
+        Assert.Null(pairing);
+        Assert.Equal("pairing.json was ignored: it isn't owned by SYSTEM or Administrators", problem);
+    }
+
+    [Fact]
+    public void AFileWithASecondNameIsIgnored()
+    {
+        // A hard link to some other administrator-owned file the child can write to must not be read as the agent's.
+        using var folder = new TempFolder();
+        var store = TestFiles.Store(folder.Path);
+        store.SavePairing(SamplePairing());
+        TestFiles.Cmd($"mklink /H \"{folder.File("second-name.json")}\" \"{folder.File(StateStore.PairingFile)}\"");
+        Assert.Null(store.LoadPairing(out var problem));
+        Assert.Contains("more than one name", problem, StringComparison.Ordinal);
+        Assert.False(store.IsTrusted(StateStore.PairingFile));
+    }
+
+    [Fact]
+    public void ALinkInPlaceOfAFileIsNeverFollowed()
+    {
+        using var folder = new TempFolder();
+        using var elsewhere = new TempFolder();
+        TestFiles.Cmd($"mklink /J \"{folder.File(StateStore.PairingFile)}\" \"{elsewhere.Path}\"");
+        var store = TestFiles.Store(folder.Path);
+        Assert.Null(store.LoadPairing(out var problem));
+        Assert.StartsWith("pairing.json was ignored", problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARequestBreakingTheOwnerRuleIsDeletedUnused()
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(folder.File(StateStore.RequestFile),
+            "{\"id\": \"r1\", \"action\": \"pair\", \"host\": \"hub\", \"port\": 8444, \"code\": \"123456\"}");
+        Assert.Null(SystemOnly(folder.Path).TakeRequest(out var problem));
+        Assert.Contains("isn't owned by SYSTEM or Administrators", problem, StringComparison.Ordinal);
+        Assert.False(File.Exists(folder.File(StateStore.RequestFile)));
+    }
+
+    [Fact]
+    public void SavedFilesGetTheLockedPermissionsNotTheFolders()
+    {
+        using var folder = new TempFolder();
+        TestFiles.Store(folder.Path).SavePairing(SamplePairing());
+        var sddl = new FileInfo(folder.File(StateStore.PairingFile)).GetAccessControl()
+            .GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access);
+        Assert.StartsWith("D:P(A;;FA;;;SY)(A;;FA;;;BA)", sddl, StringComparison.Ordinal); // protected: nothing inherited
+        Assert.DoesNotContain("ID;", sddl, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheAgentsOwnStateRoundTrips()
+    {
+        using var folder = new TempFolder();
+        var store = TestFiles.Store(folder.Path);
+        var time = new TimeState { Trusted = "2026-12-15T17:00:00Z", SetBack = true, ZoneName = "Europe/London", ZoneOffsetMinutes = 0 };
+        store.Save(StateStore.TimeFile, time, AgentJson.Default.TimeState);
+        Assert.Equal(time, store.Load(StateStore.TimeFile, AgentJson.Default.TimeState, out var problem));
+        Assert.Null(problem);
+        Assert.Null(store.Load(StateStore.ShownFile, AgentJson.Default.ShownFile, out problem)); // none yet
+        Assert.Null(problem);
     }
 }

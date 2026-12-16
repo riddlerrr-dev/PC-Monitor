@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app import agents, policy
+from app import agents, db, policy
 from tests.conftest import H, Hub
 
 PLAN_KEYS = {
@@ -177,6 +177,19 @@ def test_event_types_an_agent_may_not_report_are_rejected(hub: Hub) -> None:
     )
     assert results == {"ok": "stored", "b": "rejected", "m": "rejected", "p": "rejected", "x": "rejected"}
     assert [e["type"] for e in hub.web.get("/api/events").json() if e["type"] != "agent_paired"] == ["power_on_outside"]
+
+
+def test_a_wrong_clock_is_reported_where_parents_see_it(hub: Hub) -> None:
+    """#17: the agent reports a clock that was set back or was off from the hub's. Parents see it (it isn't a System
+    event), in the Enforcement row, and the wording is the agent's, which never blames the child."""
+    assert db.EVENT_TYPES["clock_wrong"] == "PC clock was wrong"
+    assert db.EVENT_CATEGORIES["clock_wrong"] == "enforcement" and "clock_wrong" not in db.SYSTEM_EVENTS
+    _, token = hub.pair()
+    hub.clock.advance(minutes=1)
+    message = "PC clock was 3 hours behind the hub's (set back, or the clock battery may be flat)"
+    assert send(hub, token, event("c1", "clock_wrong", hub.clock.now, message)) == {"c1": "stored"}
+    (e,) = stored(hub)
+    assert e["type"] == "clock_wrong" and e["message"] == message
 
 
 def test_future_and_pre_pairing_times_are_doubtful(hub: Hub) -> None:
