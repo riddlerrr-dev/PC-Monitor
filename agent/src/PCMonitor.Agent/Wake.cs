@@ -86,33 +86,118 @@ internal sealed class AgentServiceLifetime : WindowsServiceLifetime
     }
 }
 
-/// <summary>Checks in soon after the network changes, such as a cable plugged back in, rather than after a long wait.</summary>
-internal sealed class NetworkWatch(WakeSignal wake) : IHostedService
+/// <summary>The network-change events <see cref="NetworkWatch"/> listens to; separate so tests can make them fail.</summary>
+internal interface INetworkEvents
 {
-    /// <summary>A moment for the address to settle before checking in.</summary>
-    public static readonly TimeSpan Settle = TimeSpan.FromSeconds(3);
+    /// <summary>
+    /// Calls <paramref name="onChange"/> whenever the network changes. Throws when Windows has no network at all, as in
+    /// Safe Mode without networking, and then nothing is left subscribed.
+    /// </summary>
+    void Subscribe(Action onChange);
 
-    public Task StartAsync(CancellationToken cancellationToken)
+    void Unsubscribe();
+}
+
+/// <summary>Windows' own network-change events.</summary>
+internal sealed class WindowsNetworkEvents : INetworkEvents
+{
+    private Action? _onChange;
+
+    public void Subscribe(Action onChange)
     {
-        NetworkChange.NetworkAddressChanged += OnAddressChanged;
-        NetworkChange.NetworkAvailabilityChanged += OnAvailabilityChanged;
-        return Task.CompletedTask;
+        _onChange = onChange;
+        try
+        {
+            // Each opens a socket to be told about changes, which fails with "dead network" when there is no network.
+            NetworkChange.NetworkAddressChanged += OnAddressChanged;
+            NetworkChange.NetworkAvailabilityChanged += OnAvailabilityChanged;
+        }
+        catch
+        {
+            Unsubscribe();
+            throw;
+        }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public void Unsubscribe()
     {
         NetworkChange.NetworkAddressChanged -= OnAddressChanged;
         NetworkChange.NetworkAvailabilityChanged -= OnAvailabilityChanged;
-        return Task.CompletedTask;
     }
 
-    private void OnAddressChanged(object? sender, EventArgs e) => wake.CheckInSoon(Settle, "network change");
+    private void OnAddressChanged(object? sender, EventArgs e) => _onChange?.Invoke();
 
     private void OnAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
     {
         if (e.IsAvailable)
         {
-            wake.CheckInSoon(Settle, "network change");
+            _onChange?.Invoke();
         }
     }
+}
+
+/// <summary>
+/// Checks in soon after the network changes, such as a cable plugged back in, rather than after a long wait. If Windows
+/// has no network to listen to (Safe Mode without networking), the agent carries on without these events and tries
+/// again every few minutes: a hosted service that fails to start would stop the whole service.
+/// </summary>
+internal sealed partial class NetworkWatch(WakeSignal wake, INetworkEvents events, ILogger<NetworkWatch> logger)
+    : BackgroundService
+{
+    /// <summary>A moment for the address to settle before checking in.</summary>
+    public static readonly TimeSpan Settle = TimeSpan.FromSeconds(3);
+
+    /// <summary>How often to try again to listen for network changes, if it failed.</summary>
+    internal TimeSpan RetryEvery { get; init; } = TimeSpan.FromMinutes(5);
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        events.Unsubscribe();
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var failed = false;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                events.Subscribe(OnChange);
+                if (failed)
+                {
+                    LogListening(logger);
+                }
+
+                return;
+            }
+#pragma warning disable CA1031 // Whatever the reason, the service must keep running: stopping would switch it off.
+            catch (Exception e)
+#pragma warning restore CA1031
+            {
+                if (!failed)
+                {
+                    LogCantListen(logger, e.GetType().Name, e.Message);
+                    failed = true;
+                }
+            }
+
+            try
+            {
+                await Task.Delay(RetryEvery, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
+    private void OnChange() => wake.CheckInSoon(Settle, "network change");
+
+    [LoggerMessage(27, LogLevel.Warning, "Can't listen for network changes ({Type}: {Message}), which is normal in Safe Mode without networking. Carrying on without them and trying again every few minutes")]
+    private static partial void LogCantListen(ILogger logger, string type, string message);
+
+    [LoggerMessage(28, LogLevel.Information, "Listening for network changes now")]
+    private static partial void LogListening(ILogger logger);
 }

@@ -41,8 +41,9 @@ without giving a standard user a way to do it.
    planted plan or request would be acted on. The walk never follows links. Links are deleted as links, and files
    are deleted by name only, so a hard link's other names, such as a system file, are untouched.
 
-**A failed lockdown never stops the service.** Exiting would use up its three restarts and then leave it off for a day,
-which would be a silent switch-off. Instead it keeps running without reading or writing the folder (so no pairing,
+**A failed lockdown never stops the service.** Exiting would only start a crash loop: Windows keeps repeating the last
+restart action, so the service would start and stop every 5 seconds without ever doing anything (the test laptop
+showed this in Safe Mode, below). Instead it keeps running without reading or writing the folder (so no pairing,
 saving or check-ins), writes an event-log error (again at most once an hour), and tries again every 3 minutes.
 
 Known limit: a process that opened the folder before it was locked can keep a handle that blocks the lockdown. The
@@ -86,6 +87,10 @@ first".
   (±20%), and goes back to 30 seconds after a check-in works. After 15 minutes it goes in the event log once.
 - A resume (`SERVICE_CONTROL_POWEREVENT`, which also covers Fast Startup) checks in at once. A network change checks
   in 3 seconds later and restarts the growing wait.
+- In Safe Mode without networking, Windows has no network to listen to, and subscribing to network changes fails
+  ("dead network"). The agent then carries on without those events and tries again every 5 minutes. On the test
+  laptop the first build let that error stop the service, which crash-looped every 5 seconds for the whole Safe Mode
+  session. Nothing that runs at start-up may throw: anything that fails is logged and retried.
 - On 401 (unpaired) it keeps all its data, logs once and tries again every 5 minutes. Only a new pairing replaces it.
 - TLS 1.2 or 1.3, the pin only (the certificate's dates, name and issuer are ignored), no proxy, no redirects, and
   limits on connecting (10 s), the whole call (20 s) and the reply (256 KiB).

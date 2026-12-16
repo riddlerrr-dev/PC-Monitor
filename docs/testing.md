@@ -383,7 +383,8 @@ At the laptop, `Child` (a standard user, no password) is signed in. The other st
    ```
 
    Wait a few minutes in Safe Mode, then restart from the Start menu. Back over SSH, the local log shows "started (in
-   Safe Mode)", the saved plan loaded, failed check-ins with growing waits, and no repeated start-ups. Repeat with
+   Safe Mode)", the saved plan loaded, "Can't listen for network changes" once, failed check-ins with growing waits,
+   and no repeated start-ups (the event log has one "Service started successfully" for the Safe Mode boot). Repeat with
    `bcdedit.exe /set $entry safeboot network` and `/bootsequence $entry`. This time the log shows "started (in Safe
    Mode with Networking)" and "Checked in". Afterwards, `bcdedit.exe /delete $entry`.
 6. **Network cable out.** Note `(Get-Process PCMonitor.Agent).StartTime`. Unplug the cable (and turn Wi-Fi off) for

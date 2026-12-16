@@ -23,7 +23,7 @@ internal sealed class FixedRandom(double value) : Random
 }
 
 /// <summary>Collects every log message, so tests can check what was (and wasn't) logged.</summary>
-internal sealed class CapturedLog : ILogger<AgentWorker>
+internal sealed class CapturedLog : ILogger<AgentWorker>, ILogger<NetworkWatch>
 {
     public List<(LogLevel Level, string Message)> Entries { get; } = [];
 

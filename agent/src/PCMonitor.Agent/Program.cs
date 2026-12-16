@@ -42,6 +42,7 @@ builder.Services.AddSingleton<WakeSignal>();
 builder.Services.AddSingleton<IDataFolder>(new DataFolder(DataFolder.DefaultPath));
 builder.Services.AddSingleton<IHubApi, HubClient>();
 builder.Services.AddSingleton(_ => new Backoff(Random.Shared));
+builder.Services.AddSingleton<INetworkEvents, WindowsNetworkEvents>();
 builder.Services.AddHostedService<NetworkWatch>();
 builder.Services.AddHostedService<AgentWorker>();
 

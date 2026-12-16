@@ -231,7 +231,7 @@ internal sealed partial class AgentWorker(
         }
         else
         {
-            LogRequest(logger, request.Action, address);
+            LogRequest(logger, request.Action == "address" ? "change the hub's address to" : "pair with the hub at", address);
             try
             {
                 result = request.Action switch
@@ -499,8 +499,8 @@ internal sealed partial class AgentWorker(
     [LoggerMessage(11, LogLevel.Warning, "An administrator's request was refused: {Problem}")]
     private static partial void LogBadRequest(ILogger logger, string problem);
 
-    [LoggerMessage(12, LogLevel.Information, "An administrator asked to {Action} with the hub at {Address}")]
-    private static partial void LogRequest(ILogger logger, string action, HubAddress address);
+    [LoggerMessage(12, LogLevel.Information, "An administrator asked to {What} {Address}")]
+    private static partial void LogRequest(ILogger logger, string what, HubAddress address);
 
     [LoggerMessage(13, LogLevel.Warning, "The administrator's {Action} request failed: {Message}")]
     private static partial void LogRequestFailed(ILogger logger, string action, string message);
