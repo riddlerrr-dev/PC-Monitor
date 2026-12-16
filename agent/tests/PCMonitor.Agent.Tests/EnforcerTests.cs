@@ -59,6 +59,26 @@ public class EnforcerTests
         Assert.Single(_events);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UnblockingCancelsTheCountdownEvenWithNoEndInSight(bool endWithinAWeek)
+    {
+        // Found on the test laptop: unblocked during the countdown, with the whole day allowed (no deadline within a
+        // week), the countdown wasn't cancelled and the PC shut down.
+        var now = Deadline.AddHours(-3);
+        var deadline = endWithinAWeek ? Deadline : (DateTimeOffset?)null;
+        NotAllowed(now, Reason.Blocked);
+        Assert.Single(_power.Shutdowns);
+
+        _enforcer.Step(now.AddSeconds(20), new Verdict(true, Reason.Allowed, deadline), Settings, Clock);
+
+        Assert.Equal(1, _power.Cancels);
+        Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+        _enforcer.Step(now.AddMinutes(5), new Verdict(true, Reason.Allowed, deadline), Settings, Clock);
+        Assert.Single(_power.Shutdowns); // nothing new sent
+    }
+
     [Fact]
     public void ExtraTimeCancelsTheShutdownAndWarningsStartAgain()
     {

@@ -99,8 +99,9 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
     private void Allowed(DateTimeOffset now, DateTimeOffset? deadline, EnforcementSettings settings, Func<DateTimeOffset, string> clock)
     {
-        // The rules changed (extra time, unblocked, a new plan): cancel the old shutdown first.
-        if (_pending is { } p && p.Deadline != deadline
+        // The rules changed (extra time, unblocked, a new plan): cancel the old shutdown first. A countdown (no deadline
+        // of its own) is always out of date once the PC is allowed, even when the new deadline is "none within a week".
+        if (_pending is { } p && (p.Deadline is null || p.Deadline != deadline)
             && !CancelPending(now, deadline is { } d ? $"now allowed until {clock(d)}" : "now allowed"))
         {
             return;
