@@ -386,7 +386,9 @@ At the laptop, `Child` (a standard user, no password) is signed in. The other st
    Safe Mode)", the saved plan loaded, "Can't listen for network changes" once, failed check-ins with growing waits,
    and no repeated start-ups (the event log has one "Service started successfully" for the Safe Mode boot). Repeat with
    `bcdedit.exe /set $entry safeboot network` and `/bootsequence $entry`. This time the log shows "started (in Safe
-   Mode with Networking)" and "Checked in". Afterwards, `bcdedit.exe /delete $entry`.
+   Mode with Networking)" and "Checked in". Wi-Fi doesn't come up in Safe Mode, so this needs an Ethernet cable
+   (through the USB dock, the laptop gets another address; `Resolve-DnsName pc-monitor-test` finds it). Without one
+   the agent just keeps retrying, as in plain Safe Mode. Afterwards, `bcdedit.exe /delete $entry`.
 6. **Network cable out.** Note `(Get-Process PCMonitor.Agent).StartTime`. Unplug the cable (and turn Wi-Fi off) for
    about 5 minutes, then plug it back in. The local log shows the waits growing (15, 30, 60, 120, 240 seconds), then a
    check-in within a minute of reconnecting; the card's last check-in is fresh. `StartTime` is unchanged, so it
