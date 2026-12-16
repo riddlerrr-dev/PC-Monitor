@@ -110,10 +110,11 @@ The machine running Claude Code is the owner's everyday PC and is **only for wri
 - On this machine, Python packages (via uv), Node.js and Playwright's test browser may be used for the automated
   checks. Install npm packages only inside the repo or a temporary folder, never in the home folder. Ask before
   installing any other software.
-- **Test PC:** a spare Windows 11 laptop, named `pc-monitor-test` and reached with `ssh test-pc`. Copy
-  builds there and run installs and tests over SSH. It has an `Admin` account for this and a throwaway `Child`
-  account, which is the only account that may be demoted, locked out or graduated. Ask the owner to make a restore
-  point before the first install of a new build.
+- **Test PC:** a spare laptop, named `pc-monitor-test`, with two Windows 11 installs side by side: Pro, reached
+  with `ssh test-pc`, and Home, reached with `ssh test-pc-home` (one runs at a time; the test hub pairs with one at a
+  time). Copy builds there and run installs and tests over SSH. Each has an `Admin` account for this and a throwaway
+  `Child` account, which is the only account that may be demoted, locked out or graduated. Ask the owner to make a
+  restore point before the first install of a new build. The agent enforces, so it can shut the laptop down.
 - **Test hub:** a separate Docker instance on the owner's Docker box (`docker-compose.test.yml`), on port **8081**,
   with its own data folder (`test-data/`) and its own ntfy topic, pointed only at the test PC.
 - **Off-limits:** the real hub and the real child's PC. Never connect to, change or send commands or messages to
@@ -137,12 +138,16 @@ app/version.py   The commit the image was built from (stamped by the Dockerfile)
 app/static/      Plain JavaScript, no build step: app.js, tz.js (PCTZ), timeline.js (PCTL), style.css
 demo/demo-api.js Pretend server for the GitHub Pages demo
 
-agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT; #16): AgentWorker.cs (the one main loop: pair, check in,
-                              save the plan), DataFolder.cs (locks C:\ProgramData\PCMonitor), StateStore.cs (atomic
-                              saves), HubClient.cs (pinned TLS), Plan.cs (plan check), Backoff.cs, FileLog.cs and
-                              SafeEventLog.cs (logs that never throw), Wake.cs (resume and network), Sessions.cs
-                              (SessionPicker, for #17), Native/ (Win32 calls)
-agent/tests/                  xUnit tests; fixtures/plan.json is written by tests/test_agent_plan_fixture.py
+agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT; #16, #17): AgentWorker.cs (the one main loop: pair, check
+                              in, verify the folder, enforce, send events), DataFolder.cs (locks C:\ProgramData\PCMonitor),
+                              StateStore.cs (atomic saves) and FileTrust.cs (the owner rule), HubClient.cs (pinned TLS),
+                              Plan.cs (plan check; PlanChanges), TrustedClock.cs (the time the agent trusts),
+                              AllowedTimes.cs (plan windows, then the weekly backup), Enforcer.cs (warnings, countdown,
+                              shutdown; a port of monitor.py), Power.cs (shutdown and messages), EventQueue.cs (events
+                              and shown messages), Backoff.cs, FileLog.cs and SafeEventLog.cs (logs that never throw),
+                              Wake.cs (resume and network), Sessions.cs (SessionPicker), Native/ (Win32 calls)
+agent/tests/                  xUnit tests; fixtures/plan.json and fixtures/policy-cases.json are written by the hub's
+                              tests (test_agent_plan_fixture.py, test_agent_policy_cases.py)
 agent/scripts/                publish-modes.ps1 (CI); verify-build, install-agent, uninstall-agent and pair.ps1 (test
                               laptop only)
 ```
@@ -155,13 +160,19 @@ agent/scripts/                publish-modes.ps1 (CI); verify-build, install-agen
 - **The agent (M1) never reimplements the rules.** The hub sends it a precomputed list of allowed time windows for
   about the next 4 weeks plus pending commands, and the agent only follows them, so the rules live in one place.
   The only rules on the agent are the small weekly backup it uses if the list runs out while offline. The details
-  are in `docs/decisions/0001-windows-agent.md`.
-- **The agent's data folder is never trusted** unless the agent locked it down itself; anything found in an untrusted
-  one is deleted, links are never followed, and a failed lockdown never stops the service
-  (`docs/decisions/0003-agent-local-state.md`). The agent never logs the token, a pairing code or a reply.
+  are in `docs/decisions/0001-windows-agent.md` and `0004-agent-enforcement.md`.
+- **The agent never trusts the PC's clock.** Enforcement, warnings and event times use `TrustedClock` (the hub's time
+  moved on by a counter that clock changes don't affect); its own timers use `TimeProvider` timestamps, never the clock.
+- **The agent's data folder is never trusted** unless the agent locked it down itself; links are never followed, and a
+  failed lockdown never stops the service (`docs/decisions/0003-agent-local-state.md`). Every file it reads must pass
+  the owner rule (a real file, one name, owned by SYSTEM or Administrators; `FileTrust`), and every file it writes
+  gets the locked permissions explicitly. The agent never logs the token, a pairing code or a reply.
 - **The shared sample plan** `agent/tests/PCMonitor.Agent.Tests/fixtures/plan.json` is checked against the hub by
   `tests/test_agent_plan_fixture.py`. After a deliberate change to the plan, regenerate it with
   `UPDATE_PLAN_FIXTURE=1 uv run pytest tests/test_agent_plan_fixture.py`.
+- **The shared policy cases** `fixtures/policy-cases.json` (times, whether each is allowed, why, and the deadline, from
+  `policy.py`) are what the agent's backup and window lookup are tested against. After a deliberate change to the
+  rules, regenerate them with `UPDATE_POLICY_CASES=1 uv run pytest tests/test_agent_policy_cases.py`.
 - Routes that call `monitor.poke()` stay `async` (thread-safety). Blocking PC calls go through
   `asyncio.to_thread`.
 - **Every call to the PC or over the network must have a time limit.** One call that waits for ever froze the

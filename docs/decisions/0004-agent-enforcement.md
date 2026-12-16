@@ -1,0 +1,182 @@
+# 0004: The agent enforces the allowed hours, online and offline
+
+- **Status:** accepted 2026-12-16 (approved with the plan for #17).
+- **Issue:** #17. **Builds on:** 0001 ("Enforcement model", "Shows a message", "Shuts the PC down", "Fast Startup"),
+  0002 (the plan, commands, events) and 0003 (the data folder, which this changes). **Used by:** #18 (moves the real
+  PC off SSH; tamper alerts), #19 (the installer).
+
+## Context
+
+Until #17 the agent kept a copy of the plan but didn't act on it. To replace SSH it has to warn, count down and shut
+the PC down itself, also when it can't reach the hub, and the child mustn't be able to get extra time by changing the
+clock, cancelling the shutdown or tampering with the agent's files. The rules stay on the hub (0001): the agent only
+follows the list of allowed times it was sent, plus a small weekly backup for when the list runs out.
+
+## Decisions
+
+### What "now" is: the trusted time
+
+The PC's clock is never trusted on its own. A standard user can't change it, but an administrator, the BIOS or a flat
+clock battery can. The agent's **trusted time** is the hub's `hub_time` from the last check-in, moved on by a counter
+that changing the clock doesn't affect. Enforcement, warnings and event times all use it. The agent's own timers
+(check-ins, the folder check) use the counter alone, so setting the clock back can't stall them either.
+
+- **The counter** is `GetTickCount64` (`Environment.TickCount64`): milliseconds since Windows started, which Microsoft
+  documents as counting through sleep and hibernation. `QueryUnbiasedInterruptTime` was rejected because it stops
+  during sleep, so a PC asleep through the end of its allowed time would wake up "earlier" than it is. A full shutdown
+  or restart starts the counter again from zero, so it is also the PC's uptime.
+- **While the PC is on**, changing the clock changes nothing. A clock more than 5 minutes off the trusted time is
+  reported once as `clock_wrong` (and again only after it has been right in between).
+- **At start-up and resume, without the hub:** if the PC's clock is more than 2 minutes earlier than the saved trusted
+  time (at start-up) or the counted-on one (at resume), the clock was set back or the clock battery is flat. The PC
+  then counts as **not allowed** until it reaches the hub, and `clock_wrong` is reported. Otherwise the later of the
+  two is used, so a counter that missed some of a sleep never gives extra time.
+- **"Set back" is saved** in `time.json`, so restarting doesn't clear it. Only `hub_time` does.
+- **Reaching the hub** re-anchors the trusted time on `hub_time` and clears "set back", so a flat battery never locks
+  the child out for good. If the PC's clock is more than 5 minutes off `hub_time`, that is reported once per episode
+  (not again if the set-back report already covered it).
+- **A flat clock battery while online.** At start-up or resume, if the clock being set back is the only reason the PC
+  isn't allowed (the trusted time says allowed) and Windows reports a network, the agent waits up to 3 minutes for the
+  hub before the countdown. If the hub answers, its time decides. Otherwise the countdown starts. Without this, a PC
+  with a flat battery would shut down at every cold start before its first check-in.
+- The trusted time is saved atomically about once a minute, when it changes meaning (set back, hub reached), and at
+  service stop.
+- **The words never blame the child:** "PC clock was 3 hours behind the hub's (set back, or the clock battery may be
+  flat)". `clock_wrong` is an **Enforcement** event, so parents see it.
+
+**Known limits.**
+
+- Someone with access to the BIOS can set the clock **forward** while the PC is off and start it offline. That looks
+  like time passing and can't be detected until the PC reaches the hub, where it is reported. It can move the PC into
+  a later allowed time, or past the end of a dated Block.
+- **Fast Startup** is a hibernation. After it, Windows probably works out the elapsed time from the hardware clock, so
+  a BIOS clock change during a Fast Startup shutdown is treated like one during a full shutdown: set back, it is
+  caught against the counted-on trusted time; set forward, it is the limit above. *What the test laptop showed is
+  recorded under "Checked on the test laptop".*
+- A PC whose clock was found set back and that the hub has **unpaired** (401, so no `hub_time`) stays not allowed
+  until it is paired again or the agent is uninstalled. That is deliberate: the alternative is trusting a clock known
+  to be wrong.
+
+### Which allowed times apply
+
+- **Until the plan's horizon:** the plan's windows, exactly as sent (Block and extra time are already in them).
+- **After the horizon** (offline for about 4 weeks, or unpaired): the weekly `backup`, in the hub's IANA time zone,
+  never the PC's own. Each local date gets the holiday rule (if on, and with no end date or a date not yet passed) or
+  that weekday's rule: `window` (an end at or before the start runs past midnight), `all` (midnight to midnight) or
+  `none`. Local times become UTC as Python's `zoneinfo` does with `fold=0`: in the repeated hour the earlier instant,
+  in the skipped hour the offset from before the change. So the agent and `policy.py` agree on the clock-change days.
+- **The join.** Backup times are cut at the horizon and merged with plan windows that touch them, also across
+  midnight. A window that runs up to the horizon and carries on in the backup has no warning or shutdown at the
+  horizon itself.
+- **Block after the horizon:** a dated Block removes the backup's time before its end. An open-ended Block removes
+  everything after the horizon until the PC reaches the hub again (decided with Alex).
+- A deadline more than 7 days away counts as none (no warnings), as on the hub.
+- **Shared cases.** `tests/test_agent_policy_cases.py` writes `fixtures/policy-cases.json` from `policy.evaluate()`
+  (whether each time is allowed, why, and the deadline), covering past-midnight windows, both clock changes in
+  Europe/London and one in America/New_York, holiday with and without an end date, a dated and an open-ended Block,
+  and the join. The agent's tests check every case. The Python test fails if the file is out of date.
+
+**When Windows can't find the time zone.** The plan's windows are in UTC; the zone only matters for the backup. So a
+plan is **never refused** for a zone Windows can't find (the issue first said it should be). A refused plan would leave
+the agent on an old one, without new Blocks or extra time. The plan check only makes sure the name is there and well
+formed. If the zone can't be found (perhaps in Safe Mode), the backup uses a **fixed offset**: the zone's offset at the
+horizon, saved in `time.json` whenever the zone could be found, or UTC if it never was. A warning is logged once. The
+error is at most the daylight-saving hour, and only after the horizon. It is never "always allowed".
+
+**No saved plan** (not paired, or paired but no plan yet): nothing is enforced, and that is logged once. The installer
+(#19) pairs before the child's account becomes a standard one. **`enforcement_enabled: false`**: monitor only, and any
+shutdown the agent scheduled is cancelled. Offline, the last saved value stays in force.
+
+### Warnings and shutdown
+
+A port of `monitor.py` (`_allowed`, `_not_allowed`) and `EnforcementSession`, with the same wordings, run every 2
+seconds:
+
+- Warnings at the minutes in `warnings` before the deadline, each once per deadline, with the time in the hub's zone.
+  The first warning schedules Windows' shutdown for the deadline (`InitiateShutdownW`: a full shutdown with power off,
+  forcing other sessions and apps, a planned reason; never Fast Startup).
+- **The deadline moves** (extra time, unblocked, a new plan): the shutdown the agent scheduled is cancelled
+  (`AbortSystemShutdownW`), and warnings start again for the new deadline.
+- **A new session** starts at service start and at every resume (sleep and Fast Startup). It reports `power_on` or
+  `power_on_outside`. Outside allowed time, blocked, or with the clock set back, the `grace_seconds` countdown is
+  shown, then the shutdown.
+- **A service restart isn't a power-on.** After an upgrade or a crash recovery the service starts in the middle of a
+  session. If Windows has been up for 5 minutes or more, the agent logs "restarted" and reports no power-on event.
+  Enforcement is as normal.
+- **Windows' pending shutdown isn't relied on.** A standard user can cancel it with `shutdown /a`. If the PC is still on
+  30 seconds after it should have shut down, the agent shuts it down again at once and counts the attempts. So
+  cancelling buys about a minute at most. (The hub waits 45 or 90 seconds because it works over SSH; the agent is
+  local.) "Already shutting down" counts as success. Failures are retried at most every 10 seconds and reported as
+  `shutdown_failed` on the first and every 10th.
+- **Messages** go to the session at the screen (`SessionPicker`, `WTSSendMessageW` without waiting). Each box has a
+  timeout so old ones don't pile up: a warning closes when the next is due (or at the deadline), a countdown at the
+  shutdown, a hub message after 30 minutes. *Whether the timeout closes a box when the call doesn't wait is checked on
+  the test laptop (below).*
+- It applies to the whole PC, whoever is signed in, a parent included. With nobody signed in, nothing is shown and the
+  shutdown still happens.
+
+### Messages from the hub
+
+Each unexpired `message` command is shown once, then acknowledged: `shown`, or `not_shown` if nobody is at the screen.
+The id and answer are saved in `shown.json` **before** the acknowledgement and kept until the command expires, so a
+lost acknowledgement gets the same answer again and the message never shows twice, also across a restart. Expired
+commands are ignored; unknown types are ignored and logged once per type.
+
+### Events
+
+Each event gets an id and its trusted time when it happens and is saved at once in `events.json` (atomically), so it
+survives a shutdown. After each successful check-in they go to the hub in batches of at most 100, and each is removed
+when the hub answers `stored`, `duplicate` or `rejected`. A failed send keeps them. The queue holds at most 1,000;
+when full, the oldest are dropped and that is logged once. Messages are cut to 200 characters.
+
+### The agent's files: the owner rule
+
+Every file the agent reads from its folder (pairing, plans, `time.json`, `events.json`, `shown.json`, a pairing
+request) is opened **without following links**, and checked on that handle: it must be a regular file (not a link or a
+folder) with **exactly one name**, **owned by SYSTEM or Administrators**. Otherwise it is ignored and logged, and the
+previous good copy is used where there is one (plans). A standard user can't make a file owned by either. The one-name
+rule stops a hard link to some other administrator-owned file that the user can write to.
+
+Every file the agent writes is created with the locked permissions set explicitly (SYSTEM and Administrators only,
+protected), not inherited from the folder, and under a new unique temporary name. So a file written while the folder's
+permissions were loosened can't be changed by anyone else.
+
+**Why the folder can be loosened at all.** A child who creates `C:\ProgramData\PCMonitor` before the install and keeps
+a handle open to it with `WRITE_DAC` can loosen its permissions after the agent has locked it. The handle was granted
+before the lockdown, and Windows doesn't check it again. It also lets them write files (owned by them) and delete the
+agent's files. So:
+
+- **At start-up** an untrusted folder is locked, and only entries that pass the owner rule are kept (0003, step 4).
+- **Every 30 seconds** (on its own timer, as check-ins back off to 4 minutes offline) the lockdown is checked on a
+  handle and set back if needed, and every state file that is missing or breaks the owner rule is written back from
+  memory, with a warning. If the folder was replaced by a link or removed, the full lockdown runs again.
+- **Before a pairing request is used**, the lockdown is checked again, and the request must pass the owner rule.
+  Otherwise it is deleted unread, nothing is done, and a warning is logged. `pair.ps1` makes Administrators the
+  request's owner, so this doesn't depend on Windows' default owner for an administrator's files.
+- **The trick needs a handle opened before the install and kept open.** Any restart closes it. So the installer (#19)
+  should finish with a restart. It needs one anyway: the child's switch to a standard account only takes effect when
+  they sign in again.
+
+Tamper alerts for all of this are #18; for now it is logged.
+
+### The log
+
+"Plan saved" is no longer logged at every check-in: at one every 30 seconds it filled the local log (5 files of 1 MB)
+in about 10 days. The first plan is logged, and after that "The plan changed: …" only when the allowed times (in the
+stretch both plans cover), the warnings, the countdown, enforcement or the backup change, not `hub_time`, the horizon
+or commands.
+
+## Consequences
+
+- The agent can shut the test laptop down at any time its plan doesn't allow, so the test hub runs with `DRY_RUN=true`
+  while the agent is tested (docs/testing.md); turning enforcement off instead would reach the agent too.
+- Until #18 both the hub (over SSH) and the agent report power-on and warning events, so some appear twice on the test
+  hub.
+- A PC whose clock battery is flat and has no network shuts down at every start until it reaches the hub. That is the
+  price of not trusting a clock that could have been set back; the hub then reports it, so a parent can fix the battery.
+
+## Checked on the test laptop
+
+*To be filled in from the #17 laptop tests before merging:* the counter across sleep, Fast Startup and a full shutdown;
+a BIOS set-back across a Fast Startup shutdown; whether the `WTSSendMessageW` timeout closes the box when the call
+doesn't wait; plain Safe Mode; and Windows Home.
