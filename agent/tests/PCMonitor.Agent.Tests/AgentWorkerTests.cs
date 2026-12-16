@@ -16,7 +16,7 @@ public sealed class AgentWorkerTests : IDisposable
     private readonly FakeHub _hub = new();
     private readonly CapturedLog _log = new();
     private readonly ManualTime _time = new(Start);
-    private readonly WakeSignal _wake = new();
+    private readonly WakeSignal _wake;
     private readonly FileLog _fileLog;
     private readonly FakePower _power = new();
     private readonly FakeScreen _screen = new();
@@ -26,6 +26,7 @@ public sealed class AgentWorkerTests : IDisposable
     {
         _data = new FakeFolder(_folder.Path);
         _fileLog = new FileLog(_time);
+        _wake = new WakeSignal(_time);
     }
 
     public void Dispose()
@@ -640,8 +641,8 @@ public sealed class AgentWorkerTests : IDisposable
     [Fact]
     public async Task AResumeDuringTheCountdownCarriesOnWithIt()
     {
-        // Found on the test laptop (Modern Standby): Windows says "resumed" a few seconds after the PC goes into
-        // standby, so going to sleep during the countdown started it again, and reported another power-on each time.
+        // Found on the test laptop: going to sleep during the countdown started it again, and reported another
+        // power-on each time. Now it carries on, and the box shows the time left.
         _time.Now = Allowed;
         Store.SavePairing(StateStoreTests.SamplePairing());
         HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
@@ -652,20 +653,61 @@ public sealed class AgentWorkerTests : IDisposable
         await worker.StepAsync(CancellationToken.None);
         Assert.Equal(1, Countdowns);
 
-        foreach (var seconds in new[] { 6, 20, 20 })
-        {
-            _time.Advance(TimeSpan.FromSeconds(seconds));
-            _wake.Resumed();
-            await worker.StepAsync(CancellationToken.None);
-        }
+        _time.Advance(TimeSpan.FromSeconds(20));
+        _wake.Resumed();
+        await worker.StepAsync(CancellationToken.None);
 
         Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
-        Assert.Equal(1, Countdowns);
+        Assert.Equal("It's outside the allowed hours. Shutting down in 40 seconds. Save your work.", _screen.Shown[^1].Text);
+        Assert.Contains("Woke during the countdown: carrying on with it", _log.All, StringComparison.Ordinal);
+        _time.Advance(TimeSpan.FromSeconds(38));
+        await worker.StepAsync(CancellationToken.None);
         Assert.Empty(_power.Shutdowns);
-        _time.Advance(TimeSpan.FromSeconds(14)); // 60 seconds after the countdown began
+        _time.Advance(TimeSpan.FromSeconds(2)); // 60 seconds after the countdown began
         await worker.StepAsync(CancellationToken.None);
         Assert.Single(_power.Shutdowns);
-        Assert.Contains("Woke during the countdown: carrying on with it", _log.All, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WakingFromModernStandbyOutsideTheHoursGivesTheCountdownAndAPowerOn()
+    {
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+
+        _wake.ScreenChanged(on: false); // into standby while allowed
+        _time.Advance(TimeSpan.FromSeconds(6));
+        _wake.Resumed(); // what Windows says a few seconds into standby: not a wake
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(["power_on"], EventTypes);
+
+        _time.Advance(TimeSpan.FromHours(8)); // until 23:00, after the end at 22:00
+        _wake.ScreenChanged(on: true);
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.Equal("PC turned on or woke from sleep outside allowed hours (23:00)", _hub.Events[1].Message);
+        Assert.Equal(1, Countdowns);
+    }
+
+    [Fact]
+    public async Task WakingFromModernStandbyDuringTheCountdownShowsTheTimeLeft()
+    {
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None); // blocked: the countdown
+        _wake.ScreenChanged(on: false);
+        _time.Advance(TimeSpan.FromSeconds(25));
+        await worker.StepAsync(CancellationToken.None);
+
+        _wake.ScreenChanged(on: true);
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Equal("This PC is blocked right now. Shutting down in 35 seconds. Save your work.", _screen.Shown[^1].Text);
+        Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes); // no second power-on
     }
 
     [Fact]

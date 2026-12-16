@@ -84,6 +84,12 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     public bool ShutdownWithin(DateTimeOffset now, TimeSpan within) =>
         _pending is { Sent: false } p && (p.Deadline is null || p.At - now <= within);
 
+    /// <summary>
+    /// The PC woke during a countdown, which carries on: whoever is at the screen counts as just arrived, so they get
+    /// the box with the time left (and at least <see cref="MinimumNotice"/>, once).
+    /// </summary>
+    public void WokeDuringCountdown() => _atScreen = null;
+
     /// <summary>The PC was switched on, woke up, or the agent started: start again from nothing.</summary>
     public void NewSession()
     {

@@ -104,12 +104,23 @@ seconds, except that **the agent does the timing itself** (below):
 - **A new session** starts at service start and at every resume (sleep and Fast Startup). It reports `power_on` or
   `power_on_outside`. Outside allowed time, blocked, or with the clock set back, the `grace_seconds` countdown is
   shown, then the shutdown.
-- **A resume during the countdown carries on with it.** The test laptop uses Modern Standby, and Windows told the
-  service "resumed" about 6 seconds after it *went into* standby, sometimes more than once per sleep. Each one started
-  the countdown again and reported another power-on, so sleeping during the countdown bought another minute. Now a
-  resume while counting down (or after the shutdown was sent) changes nothing: no new event, and the countdown keeps
-  its end. If it ran out while the PC was asleep, the shutdown is sent on waking; someone who then signs in or unlocks
-  still gets 30 seconds (below). A resume at any other time is a new session, as before.
+- **Modern Standby: waking is the screen coming on.** The test laptop uses Modern Standby (`powercfg /a`: "Standby (S0
+  Low Power Idle) Network Connected"), as many new laptops do. There, Windows' resume signal to services is
+  unreliable: it came about 6 seconds after the laptop *went into* standby, sometimes more than once, and once not at
+  all. So on a PC with Modern Standby (`GetPwrCapabilities`, `AoAc`), the agent also listens for the screen turning on
+  and off (`PowerSettingRegisterNotification` for `GUID_CONSOLE_DISPLAY_STATE`, with a callback, so the service needs
+  no window). The screen coming on after being off is a wake; a resume signal while the screen is off is ignored; a
+  resume and the screen coming on within 10 seconds are one wake. Other PCs use the resume signal alone, as before.
+  Waking outside the allowed hours is then a new session, as after Fast Startup: "PC turned on or woke from sleep" and
+  the countdown. On a Modern Standby PC the screen also turns off when it idles, and the PC usually goes into standby
+  then; if something kept it awake, turning the screen back on still counts as waking (a "woke" event, warnings shown
+  again). Listening can fail; the agent then logs a warning and relies on the resume signal.
+- **A wake during the countdown carries on with it.** Each false resume used to start the countdown again and report
+  another power-on, so sleeping during it bought another minute. Now a wake while counting down (or after the shutdown
+  was sent) reports nothing and keeps the countdown's end, and whoever is at the screen counts as just arrived: the box
+  shows the time left, with at least 30 seconds, once (below). If the countdown ran out while the PC was asleep, the
+  shutdown is sent on waking with no box: on the test laptop, woken 3 seconds before the end of the countdown, it shut
+  down with no notice. That is a known limit: the child saw the countdown before putting the PC to sleep.
 - **A service restart isn't a power-on.** After an upgrade or a crash recovery the service starts in the middle of a
   session. If Windows has been up for 5 minutes or more, the agent logs "restarted" and reports no power-on event.
   Enforcement is as normal.
@@ -261,6 +272,8 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   log is a full start (Kernel-Boot event 27, "boot type 0x0"), probably because of the boot menu for its two Windows
   installs. "Shut down" from the sign-in screen went into Modern Standby first, then shut down fully. So the Fast
   Startup checks show a full shutdown here, and resuming from a Fast Startup image is still unchecked.
+
+- **Modern Standby** (checks 4 and 13 on the build that watches the screen): see the laptop results below.
 
 *Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
 Windows); a BIOS set-back; plain Safe Mode; and Windows Home.

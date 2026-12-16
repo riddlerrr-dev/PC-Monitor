@@ -534,7 +534,12 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
      0x1" after a Fast Startup boot and 0x0 after a full start. On the test laptop it is always 0x0 (see 0004);
    - the same after sleep (**Start → Power → Sleep**, then wake it);
    - sleep *during* the countdown, then wake it: the countdown carries on rather than starting again ("Woke during
-     the countdown: carrying on with it" in the local log, and no second "PC turned on…" event).
+     the countdown: carrying on with it" in the local log, and no second "PC turned on…" event), and the box shows the
+     time left (at least 30 seconds), whether or not Windows asks for a password on waking;
+   - **Modern Standby** (`powercfg /a` lists "Standby (S0 Low Power Idle)"; the local log says "Modern Standby: waking
+     is noticed by the screen turning on" at start): online, put it to sleep during allowed time, with the end of the
+     allowed time a few minutes away, and wake it after the end. The countdown shows, the test hub gets "PC turned on
+     or woke from sleep outside allowed hours", and only one such event per wake.
 
    Turn Wi-Fi on again: the test hub gets the "PC turned on…" and "Shutdown sent" events, marked "reported late",
    with the times they happened.

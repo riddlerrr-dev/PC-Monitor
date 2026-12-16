@@ -9,21 +9,72 @@ namespace PCMonitor.Agent;
 /// Asks the main loop to check in soon, for example after a resume or when the network comes back, rather than at the
 /// next scheduled time. Several requests before the loop wakes up become one, at the soonest time asked for.
 /// </summary>
-internal sealed class WakeSignal : IDisposable
+internal sealed class WakeSignal(TimeProvider time) : IDisposable
 {
+    /// <summary>A resume and the screen coming on this close together are one wake.</summary>
+    public static readonly TimeSpan SameWake = TimeSpan.FromSeconds(10);
+
     private readonly SemaphoreSlim _signal = new(0, 1);
     private readonly Lock _lock = new();
     private (TimeSpan Delay, string Reason)? _pending;
     private bool _resumed;
+    private bool _screenOff;
+    private long? _lastWake;
+
+    public WakeSignal()
+        : this(TimeProvider.System)
+    {
+    }
 
     /// <summary>
     /// The PC has resumed from sleep or Fast Startup: enforcement starts a new session (#17), and it checks in at once.
-    /// Kept apart from the check-in request, so a resume is never lost when several requests become one.
+    /// Kept apart from the check-in request, so a resume is never lost when several requests become one. While the
+    /// screen is off (Modern Standby) a resume is ignored: Windows reports one a few seconds after the PC goes into
+    /// standby, and the screen coming on is the real wake.
     /// </summary>
     public void Resumed()
     {
         lock (_lock)
         {
+            if (_screenOff)
+            {
+                return;
+            }
+        }
+
+        Woke();
+    }
+
+    /// <summary>
+    /// The screen turned on or off. Only watched on PCs with Modern Standby (<see cref="ScreenWatch"/>), where it is how
+    /// waking shows: the screen on after being off is a wake, as reliable as Windows' resume signal isn't there.
+    /// </summary>
+    public void ScreenChanged(bool on)
+    {
+        bool woke;
+        lock (_lock)
+        {
+            woke = on && _screenOff;
+            _screenOff = !on;
+        }
+
+        if (woke)
+        {
+            Woke();
+        }
+    }
+
+    private void Woke()
+    {
+        lock (_lock)
+        {
+            var now = time.GetTimestamp();
+            if (_lastWake is { } last && time.GetElapsedTime(last, now) < SameWake)
+            {
+                return; // the same wake, told twice
+            }
+
+            _lastWake = now;
             _resumed = true;
         }
 

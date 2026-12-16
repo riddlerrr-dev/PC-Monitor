@@ -48,6 +48,7 @@ builder.Services.AddSingleton<IHubApi, HubClient>();
 builder.Services.AddSingleton(_ => new Backoff(Random.Shared));
 builder.Services.AddSingleton<INetworkEvents, WindowsNetworkEvents>();
 builder.Services.AddHostedService<NetworkWatch>();
+builder.Services.AddHostedService<ScreenWatch>(); // Modern Standby: waking shows as the screen coming on
 builder.Services.AddSingleton(services =>
 {
     var logger = services.GetRequiredService<ILogger<LoopWatchdog>>();

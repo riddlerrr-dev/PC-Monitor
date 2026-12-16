@@ -936,6 +936,7 @@ internal sealed partial class AgentWorker : BackgroundService
         if (_enforcer.CountingDown)
         {
             LogResumedInCountdown(_logger);
+            _enforcer.WokeDuringCountdown();
         }
         else
         {
