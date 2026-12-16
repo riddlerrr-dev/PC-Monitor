@@ -218,9 +218,18 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// </summary>
     private void CallOff(string why)
     {
-        if (_pending is null)
+        if (_pending is not { } p)
         {
             return;
+        }
+
+        // A countdown called off before it ended never reached Windows, so it doesn't count: the next Block (or
+        // switch-on outside the hours) gets its countdown too, not a shutdown at once. The hub counts it because its
+        // countdown is a Windows shutdown timer.
+        if (p is { Deadline: null, Sent: false })
+        {
+            Attempts = Math.Max(0, Attempts - 1);
+            _blockSent &= p.Reason != Reason.Blocked;
         }
 
         _pending = null;

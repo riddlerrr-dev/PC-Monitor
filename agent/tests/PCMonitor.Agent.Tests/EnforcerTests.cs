@@ -82,6 +82,28 @@ public class EnforcerTests
         Assert.Empty(_power.Shutdowns); // the countdown's end passed: nothing sent
     }
 
+    [Theory]
+    [InlineData(true, "This PC is blocked right now. Shutting down in 60 seconds. Save your work.")]
+    [InlineData(false, "It's outside the allowed hours. Shutting down in 60 seconds. Save your work.")]
+    public void ACountdownCalledOffDoesntCountSoTheNextOneGetsItsCountdownToo(bool blocked, string countdown)
+    {
+        var reason = blocked ? Reason.Blocked : Reason.OutsideHours;
+        // Found on the test laptop: Block, Unblock within the countdown, then Block again shut the PC down at once
+        // ("attempt 2"). The called-off countdown never reached Windows, so it isn't an attempt.
+        var now = Deadline.AddHours(-3);
+        NotAllowed(now, reason);
+        _enforcer.Step(now.AddSeconds(20), new Verdict(true, Reason.Allowed, null), Settings, Clock);
+
+        NotAllowed(now.AddMinutes(2), reason);
+
+        Assert.Empty(_power.Shutdowns);
+        Assert.Equal([countdown, countdown], _screen.Shown.Select(s => s.Text));
+        Assert.Equal(1, _enforcer.Attempts); // only the countdown under way
+        Assert.DoesNotContain(_events, e => e.Message.Contains("attempt", StringComparison.Ordinal));
+        NotAllowed(now.AddMinutes(3), reason);
+        Assert.Single(_power.Shutdowns); // and it still shuts down when that countdown ends
+    }
+
     [Fact]
     public void ExtraTimeCallsOffTheShutdownAndWarningsStartAgain()
     {

@@ -97,6 +97,10 @@ seconds, except that **the agent does the timing itself** (below):
   the new deadline. A countdown is always called off once the PC is allowed, including when the new deadline is more
   than a week away. (The test laptop found that case: a countdown and "no end within a week" both had no deadline,
   compared equal, and the PC shut down after an Unblock.)
+- **A countdown called off doesn't count.** The hub counts its countdown as an attempt, and gives a Block's countdown
+  once per session, because its countdown is a Windows shutdown timer. The agent's countdown sends nothing until it
+  ends, so one called off (Unblock, extra time) isn't an attempt: Block again and the countdown is given again. (The
+  test laptop found this: the second Block shut the PC down at once, "attempt 2".)
 - **A new session** starts at service start and at every resume (sleep and Fast Startup). It reports `power_on` or
   `power_on_outside`. Outside allowed time, blocked, or with the clock set back, the `grace_seconds` countdown is
   shown, then the shutdown.
@@ -216,7 +220,10 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
 - **Unblock during a countdown** didn't cancel it on the first build (the bug above); fixed and checked again: the
   log says "Cancelled the pending shutdown: now allowed", and the PC stays on.
 - **Windows' own notices** ("You're about to be signed out") showed on top of the agent's warnings, which led to the
-  agent doing the timing.
+  agent doing the timing. On that build, Block and then Unblock showed only the agent's countdown, and Windows logged
+  no shutdown request (no event 1074).
+- **Block again after an Unblock** shut the PC down at once on that build (the countdown called off still counted);
+  fixed so it gets its countdown again.
 
 *Still to check:* the counter across sleep, Fast Startup and a full shutdown; a BIOS set-back across a Fast Startup
 shutdown; plain Safe Mode; and Windows Home.
