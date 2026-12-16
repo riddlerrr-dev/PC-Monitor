@@ -29,12 +29,15 @@ builder.Services.AddSingleton<IHostLifetime, AgentServiceLifetime>();
 
 // Important things go to the Windows event log; the local log in the data folder has more detail.
 builder.Logging.SetMinimumLevel(LogLevel.Debug);
-builder.Logging.AddEventLog(settings =>
+// A failed write to either is dropped, never thrown: a log that can't be written must not stop the agent. This
+// replaces the plain event-log provider that AddWindowsService adds, which throws when the event log is unavailable.
+builder.Logging.ClearProviders();
+builder.Logging.AddProvider(new SafeEventLog(new EventLogSettings
 {
-    settings.LogName = "Application";
-    settings.SourceName = AgentInfo.ServiceName; // registered by install-agent.ps1
-});
-builder.Logging.AddFilter<EventLogLoggerProvider>(level => level >= LogLevel.Information);
+    LogName = "Application",
+    SourceName = AgentInfo.ServiceName, // registered by install-agent.ps1
+}));
+builder.Logging.AddFilter<SafeEventLog>(level => level >= LogLevel.Information);
 builder.Logging.AddProvider(fileLog);
 
 builder.Services.AddSingleton(TimeProvider.System);

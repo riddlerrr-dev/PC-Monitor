@@ -91,6 +91,9 @@ first".
   ("dead network"). The agent then carries on without those events and tries again every 5 minutes. On the test
   laptop the first build let that error stop the service, which crash-looped every 5 seconds for the whole Safe Mode
   session. Nothing that runs at start-up may throw: anything that fails is logged and retried.
+- Logging never throws either. Leaving Safe Mode, the event log service stopped before the agent, and the write of
+  "agent stopping" threw ("The interface is unknown"). At start-up or in the main loop's error handler that would
+  have stopped the service. Failed writes to the event log and the local log are dropped.
 - On 401 (unpaired) it keeps all its data, logs once and tries again every 5 minutes. Only a new pairing replaces it.
 - TLS 1.2 or 1.3, the pin only (the certificate's dates, name and issuer are ignored), no proxy, no redirects, and
   limits on connecting (10 s), the whole call (20 s) and the reply (256 KiB).

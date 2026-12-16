@@ -139,8 +139,9 @@ demo/demo-api.js Pretend server for the GitHub Pages demo
 
 agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT; #16): AgentWorker.cs (the one main loop: pair, check in,
                               save the plan), DataFolder.cs (locks C:\ProgramData\PCMonitor), StateStore.cs (atomic
-                              saves), HubClient.cs (pinned TLS), Plan.cs (plan check), Backoff.cs, FileLog.cs, Wake.cs
-                              (resume and network), Sessions.cs (SessionPicker, for #17), Native/ (Win32 calls)
+                              saves), HubClient.cs (pinned TLS), Plan.cs (plan check), Backoff.cs, FileLog.cs and
+                              SafeEventLog.cs (logs that never throw), Wake.cs (resume and network), Sessions.cs
+                              (SessionPicker, for #17), Native/ (Win32 calls)
 agent/tests/                  xUnit tests; fixtures/plan.json is written by tests/test_agent_plan_fixture.py
 agent/scripts/                publish-modes.ps1 (CI); verify-build, install-agent, uninstall-agent and pair.ps1 (test
                               laptop only)
