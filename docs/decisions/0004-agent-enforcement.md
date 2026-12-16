@@ -140,7 +140,11 @@ seconds, except that **the agent does the timing itself** (below):
   and unlocked (`WTSSessionInfoEx`; polling, not session-change notifications, keeps it in the one loop and testable).
   With under 30 seconds left, the shutdown is put back to give them 30 seconds to save, once per shutdown, so locking
   and unlocking can't keep putting it off; at most 30 seconds are gained. (Asked for by Alex after the test laptop
-  showed a child signing in during the countdown had no warning at all. The hub over SSH has the same gap.)
+  showed a child signing in during the countdown had no warning at all. The hub over SSH has the same gap.) The same
+  30 seconds are given when a first warning comes with less than that left: in Modern Standby the agent only runs now
+  and then (on the test laptop the 1-minute warning came with 8 seconds left), or a parent set the end seconds away.
+  A box sent while the screen is locked shows on the lock screen (Windows does that), so after unlocking the child may
+  see it twice, the second time with the time left brought up to date.
 - **Check-ins every 5 seconds when a shutdown is near:** during a countdown, and in the last minute before a deadline
   the child was warned of, failed ones included (offline, that is about a dozen tries, then the usual growing waits).
   An Unblock or extra time then reaches the agent within about 5 seconds. At one check-in every 30 seconds, an Unblock
@@ -273,6 +277,12 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   installs. "Shut down" from the sign-in screen went into Modern Standby first, then shut down fully. So the Fast
   Startup checks show a full shutdown here, and resuming from a Fast Startup image is still unchecked.
 
+- **Unlock and extra time during the warnings:** locked during the 5-minute warning (the box also showed on the lock
+  screen) and unlocked a minute later: "This PC will shut down in 4 minutes (at 23:53)". Extra time 47 seconds before
+  the end reached the agent 13 seconds after the 1-minute warning: "Shutdown cancelled. This PC can stay on until
+  00:00", and no shutdown. Unblock with 8 seconds left on the countdown: cancelled, with the box. In an earlier try the
+  laptop went into Modern Standby during the warnings: the agent kept running, only now and then, so the 5-minute and
+  1-minute warnings came 41 and 52 seconds late, and the shutdown on time, during standby.
 - **Modern Standby** (checks 4 and 13 on the build that watches the screen): see the laptop results below.
 
 *Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one

@@ -601,8 +601,8 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
     - Make now outside allowed hours and switch the laptop on. Nothing shows at the sign-in screen. Sign in as `Child`
       about 20 seconds into the countdown: the box appears with the seconds left ("Shutting down in 40 seconds"), and
       the laptop goes off on time.
-    - The same, but sign in with under 30 seconds left: the box says 30 seconds, the local log says "put it back to
-      …", and the laptop goes off about 30 seconds after signing in, not before.
+    - The same, but sign in with under 30 seconds left: the box says 30 seconds, the local log says "put the
+      shutdown back to …", and the laptop goes off about 30 seconds after signing in, not before.
     - Press Block, lock the screen (Windows key + L) at once, and unlock it again about 20 seconds later: the box
       shows again with the seconds left. Unblock.
     - With a warning showing, lock the screen and unlock it a minute later: the box shows again with the minutes left

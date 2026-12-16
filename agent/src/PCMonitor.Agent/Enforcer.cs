@@ -181,12 +181,24 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         warned.UnionWith(covered);
         _warnedThisSession = true;
         // Sent when the deadline comes (or later, if it was put back for someone who signed in at the last moment).
-        _pending = _pending is { } same && same.Deadline == end ? same : new Pending(end, end, Reason.OutsideHours, Sent: false);
+        var pending = _pending is { } same && same.Deadline == end ? same : new Pending(end, end, Reason.OutsideHours, Sent: false);
+
+        // A first warning with under MinimumNotice left (the PC was in Modern Standby, where the agent only runs now
+        // and then, or the end was set seconds away): put the shutdown back to give that long, once, as on signing in.
+        var inTime = Minutes(secondsLeft);
+        if (secondsLeft < MinimumNotice.TotalSeconds && !pending.PutBack)
+        {
+            pending = pending with { At = now + MinimumNotice, PutBack = true };
+            inTime = $"{(int)MinimumNotice.TotalSeconds} seconds";
+            LogPutBack(logger, clock(pending.At));
+        }
+
+        _pending = pending;
 
         // The box closes when the next warning is due, or at the deadline, so old warnings don't pile up.
-        var at = clock(end);
+        var at = clock(pending.At);
         var next = thresholds.Where(w => w * 60 < secondsLeft).DefaultIfEmpty(0).Max();
-        var until = TimeSpan.FromSeconds(secondsLeft - (next * 60));
+        var until = pending.PutBack && pending.At > end ? pending.At - now : TimeSpan.FromSeconds(secondsLeft - (next * 60));
         if (cancelled)
         {
             // One box, not two: the warning for the new end is part of the news.
@@ -194,7 +206,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         }
         else
         {
-            Show($"This PC will shut down in {Minutes(secondsLeft)} (at {at}). Save your work now.", until);
+            Show($"This PC will shut down in {inTime} (at {at}). Save your work now.", until);
         }
 
         report("warning", $"{Minutes(secondsLeft)} warning sent (shutdown at {at})");
@@ -386,7 +398,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     [LoggerMessage(41, LogLevel.Information, "Cancelled the pending shutdown: {Why}")]
     private static partial void LogCancelled(ILogger logger, string why);
 
-    [LoggerMessage(54, LogLevel.Information, "Someone signed in or unlocked just before the shutdown: put it back to {At} to give them time to save")]
+    [LoggerMessage(54, LogLevel.Information, "Too little time left to save work: put the shutdown back to {At}")]
     private static partial void LogPutBack(ILogger logger, string at);
 
     [LoggerMessage(52, LogLevel.Information, "Shutdown sent: {Label}")]

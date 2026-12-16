@@ -209,7 +209,7 @@ public class EnforcerTests
         _screen.Result = MessageResult.Shown;
         NotAllowed(now.AddSeconds(55), Reason.Blocked);
         Assert.Equal("This PC is blocked right now. Shutting down in 30 seconds. Save your work.", _screen.Shown[^1].Text);
-        Assert.Contains("put it back to 22:01", _log.All, StringComparison.Ordinal);
+        Assert.Contains("put the shutdown back to 22:01", _log.All, StringComparison.Ordinal);
         NotAllowed(now.AddSeconds(61), Reason.Blocked);
         Assert.Empty(_power.Shutdowns);
 
@@ -254,6 +254,21 @@ public class EnforcerTests
         NotAllowed(Deadline.AddSeconds(2));
         Assert.Empty(_power.Shutdowns);
         NotAllowed(Deadline.AddSeconds(20));
+        Assert.Single(_power.Shutdowns);
+    }
+
+    [Fact]
+    public void AFirstWarningWithSecondsLeftGivesThirtySeconds()
+    {
+        // Found on the test laptop: in Modern Standby the agent only runs now and then, and the 1-minute warning came
+        // with 8 seconds left.
+        Allowed(Deadline.AddSeconds(-8));
+
+        Assert.Equal(("This PC will shut down in 30 seconds (at 21:00). Save your work now.", TimeSpan.FromSeconds(30)), _screen.Shown[^1]);
+        Assert.Contains("put the shutdown back to 21:00", _log.All, StringComparison.Ordinal);
+        NotAllowed(Deadline.AddSeconds(20));
+        Assert.Empty(_power.Shutdowns);
+        NotAllowed(Deadline.AddSeconds(22));
         Assert.Single(_power.Shutdowns);
     }
 
