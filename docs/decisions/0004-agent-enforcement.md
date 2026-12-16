@@ -216,7 +216,8 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   the 5-minute one was due, without anyone clicking OK.
 - **`shutdown /a` as `Child`** cancelled the first build's 60-second Windows shutdown (event 1075, "aborted by
   Child"); the agent sent it again 31 seconds after the planned time and the PC went off. With the agent doing the
-  timing there is nothing pending to cancel.
+  timing there is nothing pending to cancel: on that build, `shutdown /a` as `Child` during a Block countdown said no
+  shutdown was in progress, and the PC went off on time, 60 seconds after the Block.
 - **Unblock during a countdown** didn't cancel it on the first build (the bug above); fixed and checked again: the
   log says "Cancelled the pending shutdown: now allowed", and the PC stays on.
 - **Windows' own notices** ("You're about to be signed out") showed on top of the agent's warnings, which led to the
