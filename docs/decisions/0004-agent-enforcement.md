@@ -241,7 +241,9 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   switched on outside the hours from a full shutdown and from a Fast Startup shutdown: the countdown, then shutdown.
   At switch-on the countdown was shown to nobody (the sign-in screen), which led to showing it again on sign-in.
   From sleep, the same; but the resume signals described above restarted the countdown (fixed). Back online, the
-  waiting events all went to the hub (the queue was empty) and the countdown under way was cancelled.
+  waiting events all went to the hub (the queue was empty) and the countdown under way was cancelled. The test hub
+  showed each at the time it happened, marked "reported late" if it arrived more than 5 minutes after (the last two,
+  2½ minutes late, weren't, as designed).
 - **Fast Startup never happened on this laptop.** It is switched on (`HiberbootEnabled` 1), but every boot in the event
   log is a full start (Kernel-Boot event 27, "boot type 0x0"), probably because of the boot menu for its two Windows
   installs. "Shut down" from the sign-in screen went into Modern Standby first, then shut down fully. So the Fast
