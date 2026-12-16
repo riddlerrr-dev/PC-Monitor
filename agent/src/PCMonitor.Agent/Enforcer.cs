@@ -31,6 +31,9 @@ internal delegate void ReportEvent(string type, string message);
 /// <item>Someone who signs in or unlocks during a countdown or a warning period gets the box again, with the time
 /// left. If that is under <see cref="MinimumNotice"/>, the shutdown is put back to give them that long, once per
 /// shutdown, so locking and unlocking can't keep putting it off.</item>
+/// <item>When the PC becomes allowed for longer (Unblock, extra time), a "Shutdown cancelled" box with the new end
+/// time goes on top of the old one, which can't be closed early (<c>WTSSendMessageW</c> has no way to), and stays up
+/// at least as long as it.</item>
 /// </list>
 /// It applies to the whole PC, whoever is signed in.
 /// </summary>
@@ -47,6 +50,9 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// <summary>The least time to save work that someone signing in during a countdown or warning gets.</summary>
     public static readonly TimeSpan MinimumNotice = TimeSpan.FromSeconds(30);
 
+    /// <summary>The "Shutdown cancelled" box stays up at least this long.</summary>
+    public static readonly TimeSpan CancelledNotice = TimeSpan.FromSeconds(30);
+
     /// <summary>A message the hub sent closes itself after this long.</summary>
     public static readonly TimeSpan MessageTimeout = TimeSpan.FromMinutes(30);
 
@@ -59,6 +65,8 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     private int _failStreak;
     private string? _atScreen;
     private bool _shownThisStep;
+    private DateTimeOffset _now;
+    private DateTimeOffset _boxUntil = DateTimeOffset.MinValue;
 
     /// <summary>Shutdowns sent since the PC was switched on.</summary>
     public int Attempts { get; private set; }
@@ -68,6 +76,13 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
     /// <summary>Counting down to a shutdown, or one was sent: a resume now carries on rather than starting again.</summary>
     public bool CountingDown => _pending is { } p && (p.Deadline is null || p.Sent);
+
+    /// <summary>
+    /// Whether a shutdown is still to come within <paramref name="within"/> (any countdown): the agent then checks in
+    /// often, so an Unblock or extra time reaches it in time.
+    /// </summary>
+    public bool ShutdownWithin(DateTimeOffset now, TimeSpan within) =>
+        _pending is { Sent: false } p && (p.Deadline is null || p.At - now <= within);
 
     /// <summary>The PC was switched on, woke up, or the agent started: start again from nothing.</summary>
     public void NewSession()
@@ -80,6 +95,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         _blockSent = false;
         _failStreak = 0;
         _atScreen = null;
+        _boxUntil = DateTimeOffset.MinValue;
         Attempts = 0;
     }
 
@@ -98,6 +114,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         }
 
         _shownThisStep = false;
+        _now = now;
         if (!settings.Enabled)
         {
             CallOff("enforcement is paused");
@@ -118,13 +135,21 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     {
         // The rules changed (extra time, unblocked, a new plan): call the old shutdown off. A countdown (no deadline of
         // its own) is always out of date once the PC is allowed, even when the new deadline is "none within a week".
+        // The child is told when that gives them longer; a shorter time just gets its own warnings.
+        var cancelled = false;
         if (_pending is { } p && (p.Deadline is null || p.Deadline != deadline))
         {
             CallOff(deadline is { } d ? $"now allowed until {clock(d)}" : "now allowed");
+            cancelled = !p.Sent && (deadline is not { } later || later > p.At);
         }
 
         if (deadline is not { } end)
         {
+            if (cancelled)
+            {
+                ShowCancelled("Shutdown cancelled. This PC can stay on.", CancelledNotice);
+            }
+
             return; // no end within a week
         }
 
@@ -134,6 +159,11 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         var sent = _warned.GetValueOrDefault(end) ?? [];
         if (covered.All(sent.Contains))
         {
+            if (cancelled)
+            {
+                ShowCancelled($"Shutdown cancelled. This PC can stay on until {clock(end)}.", CancelledNotice);
+            }
+
             return;
         }
 
@@ -150,7 +180,17 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         // The box closes when the next warning is due, or at the deadline, so old warnings don't pile up.
         var at = clock(end);
         var next = thresholds.Where(w => w * 60 < secondsLeft).DefaultIfEmpty(0).Max();
-        Show($"This PC will shut down in {Minutes(secondsLeft)} (at {at}). Save your work now.", TimeSpan.FromSeconds(secondsLeft - (next * 60)));
+        var until = TimeSpan.FromSeconds(secondsLeft - (next * 60));
+        if (cancelled)
+        {
+            // One box, not two: the warning for the new end is part of the news.
+            ShowCancelled($"Shutdown cancelled. This PC can now stay on until {at}, {Minutes(secondsLeft)} from now. Save your work before then.", until);
+        }
+        else
+        {
+            Show($"This PC will shut down in {Minutes(secondsLeft)} (at {at}). Save your work now.", until);
+        }
+
         report("warning", $"{Minutes(secondsLeft)} warning sent (shutdown at {at})");
     }
 
@@ -307,10 +347,19 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         }
     }
 
+    /// <summary>Goes on top of the old box, so it stays up at least as long as that one can.</summary>
+    private void ShowCancelled(string text, TimeSpan timeout)
+    {
+        var oldBox = _boxUntil - _now;
+        Show(text, oldBox > timeout ? oldBox : timeout);
+    }
+
     private void Show(string text, TimeSpan timeout)
     {
-        var result = messenger.Show(text, timeout < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : timeout);
+        timeout = timeout < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : timeout;
+        var result = messenger.Show(text, timeout);
         _shownThisStep = true;
+        _boxUntil = _now + timeout;
         LogShown(logger, text, result);
     }
 

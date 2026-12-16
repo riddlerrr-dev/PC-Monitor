@@ -516,6 +516,12 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
    laptop shuts down after the countdown (`grace_seconds`). Unblock, start it again, and queue a message: it shows
    once for `Child`, the local log says "Message <id> from the hub: shown", and the command is acknowledged (it
    doesn't show again at the next check-ins). Queue another while nobody is signed in: it is acknowledged as not shown.
+
+   **Unblock at the last moment:** press Block and, when the countdown box shows about 10 seconds left (count from
+   when it appeared), press **Unblock**. The laptop stays on, the local log says "Cancelled the pending shutdown: now
+   allowed" within about 5 seconds of the Unblock, and a box says "Shutdown cancelled. This PC can stay on…" on top of
+   the countdown box (which stays until its own time runs out: Windows can't close it early). The same with extra
+   time in the last minute before the end of the allowed time: "Shutdown cancelled. This PC can stay on until …".
 3. **`shutdown /a` doesn't stop it.** During a countdown, as `Child` in a Command Prompt: `shutdown /a`. It answers
    that no shutdown is in progress (the agent hasn't scheduled one: it sends the shutdown itself when the countdown
    ends), and the laptop goes off on time.

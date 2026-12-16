@@ -130,6 +130,16 @@ seconds, except that **the agent does the timing itself** (below):
   With under 30 seconds left, the shutdown is put back to give them 30 seconds to save, once per shutdown, so locking
   and unlocking can't keep putting it off; at most 30 seconds are gained. (Asked for by Alex after the test laptop
   showed a child signing in during the countdown had no warning at all. The hub over SSH has the same gap.)
+- **Check-ins every 5 seconds when a shutdown is near:** during a countdown, and in the last minute before a deadline
+  the child was warned of, as long as the hub is answering (offline, the usual growing waits apply). An Unblock or
+  extra time then reaches the agent within about 5 seconds. At one check-in every 30 seconds, an Unblock 25 seconds
+  before the end of a countdown arrived after the shutdown on the test laptop; over SSH the hub acted at once.
+- **"Shutdown cancelled".** When an Unblock or extra time gives the child longer, a box says so with the new end time
+  ("Shutdown cancelled. This PC can stay on until 21:30."). If a warning for the new end is due at once, it is one box
+  ("… can now stay on until 21:30, 11 minutes from now …"), not two. Less time (the end brought forward) just gets its
+  warnings. The old countdown or warning box **can't be closed early**: `WTSSendMessageW` has no way to close a box it
+  showed, and each closes only at its own timeout. So the new box goes on top and stays up at least as long as the old
+  one can (and at least 30 seconds). Closing boxes would need a program in the child's session, such as the tray app.
 
 **The agent does the timing; Windows' shutdown is never scheduled ahead** (decided with Alex at the laptop tests).
 The first build did as the hub does: each warning scheduled Windows' shutdown for the deadline, and the countdown

@@ -74,6 +74,15 @@ public sealed class AgentWorkerTests : IDisposable
         return Encoding.UTF8.GetBytes(plan.ToJsonString());
     }
 
+    /// <summary>The sample plan, unblocked, and allowed from <paramref name="hubTime"/> to 12:00 the next day.</summary>
+    private static byte[] AllDayPlan(string hubTime)
+    {
+        var plan = JsonNode.Parse(Plan(hubTime))!.AsObject();
+        plan["windows"]!.AsArray().Insert(0, new JsonObject { ["start"] = hubTime, ["end"] = "2026-12-16T12:00:00Z" });
+        plan["backup"]!["block"]!["active"] = false;
+        return Encoding.UTF8.GetBytes(plan.ToJsonString());
+    }
+
     // ---------- the data folder ----------
 
     [Fact]
@@ -548,6 +557,53 @@ public sealed class AgentWorkerTests : IDisposable
         Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
         Assert.Equal("PC turned on or woke from sleep outside allowed hours (23:00)", _hub.Events[1].Message);
         Assert.Equal(1, Countdowns);
+    }
+
+    [Fact]
+    public async Task DuringTheCountdownItChecksInEveryFewSecondsSoAnUnblockArrivesInTime()
+    {
+        // Found on the test laptop: an Unblock 25 seconds before the end of the countdown reached the agent too late,
+        // as it checked in every 30 seconds.
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        var worker = Worker();
+        var wait = await worker.StepAsync(CancellationToken.None); // blocked: the countdown
+        Assert.Equal(1, Countdowns);
+        var checkins = new List<TimeSpan>();
+        for (var t = TimeSpan.Zero; t < TimeSpan.FromSeconds(40); t += wait)
+        {
+            _time.Advance(wait);
+            var before = _hub.Calls.Count;
+            wait = await worker.StepAsync(CancellationToken.None);
+            if (_hub.Calls.Count > before)
+            {
+                checkins.Add(t + wait);
+            }
+        }
+
+        Assert.InRange(checkins.Count, 7, 9); // every 5 seconds, not every 30
+
+        // Unblocked with 15 seconds left: cancelled within 5 seconds, and the child is told.
+        _hub.OnCheckin = (_, _, _) => new CheckinReply(HubStatus.Ok, null, AllDayPlan(TrustedClock.Iso(_time.Now)));
+        for (var i = 0; i < 3; i++)
+        {
+            _time.Advance(wait);
+            wait = await worker.StepAsync(CancellationToken.None);
+        }
+
+        Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+        Assert.StartsWith("Shutdown cancelled.", _screen.Shown[^1].Text, StringComparison.Ordinal);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Empty(_power.Shutdowns);
+        // And back to every 30 seconds, as nothing is pending.
+        var after = _hub.Calls.Count;
+        for (var i = 0; i < 10; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(2));
+            await worker.StepAsync(CancellationToken.None);
+        }
+
+        Assert.InRange(_hub.Calls.Count - after, 0, 1);
     }
 
     [Fact]

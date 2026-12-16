@@ -20,6 +20,14 @@ internal sealed partial class AgentWorker : BackgroundService
     /// <summary>How often to look for a request from an administrator, and to enforce.</summary>
     public static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How often the agent checks in while a countdown runs or a deadline is under <see cref="ShutdownSoon"/> away, so
+    /// an Unblock or extra time reaches it before the shutdown (every 30 seconds was found too slow on the test laptop).
+    /// </summary>
+    public static readonly TimeSpan CheckInWhenShutdownSoon = TimeSpan.FromSeconds(5);
+
+    public static readonly TimeSpan ShutdownSoon = TimeSpan.FromMinutes(1);
+
     /// <summary>How soon to try again if the data folder couldn't be locked down.</summary>
     public static readonly TimeSpan LockdownRetry = TimeSpan.FromMinutes(3);
 
@@ -250,6 +258,7 @@ internal sealed partial class AgentWorker : BackgroundService
         }
 
         Enforce();
+        CheckInSoonerIfShuttingDown();
 
         if (checkedIn)
         {
@@ -934,6 +943,16 @@ internal sealed partial class AgentWorker : BackgroundService
         }
 
         SaveTime();
+    }
+
+    /// <summary>Only while the hub answers: offline, the usual growing waits apply.</summary>
+    private void CheckInSoonerIfShuttingDown()
+    {
+        if (_pairing is not null && _unreachableSince is null && !_refused
+            && _enforcer.ShutdownWithin(_clock.Now, ShutdownSoon) && _nextCheckin > Up + CheckInWhenShutdownSoon)
+        {
+            _nextCheckin = Up + CheckInWhenShutdownSoon;
+        }
     }
 
     private void Enforce()

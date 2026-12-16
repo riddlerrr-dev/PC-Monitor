@@ -97,11 +97,85 @@ public class EnforcerTests
         NotAllowed(now.AddMinutes(2), reason);
 
         Assert.Empty(_power.Shutdowns);
-        Assert.Equal([countdown, countdown], _screen.Shown.Select(s => s.Text));
+        Assert.Equal([countdown, "Shutdown cancelled. This PC can stay on.", countdown], _screen.Shown.Select(s => s.Text));
         Assert.Equal(1, _enforcer.Attempts); // only the countdown under way
         Assert.DoesNotContain(_events, e => e.Message.Contains("attempt", StringComparison.Ordinal));
         NotAllowed(now.AddMinutes(3), reason);
         Assert.Single(_power.Shutdowns); // and it still shuts down when that countdown ends
+    }
+
+    [Theory]
+    [InlineData(true, "Shutdown cancelled. This PC can stay on until 21:00.")]
+    [InlineData(false, "Shutdown cancelled. This PC can stay on.")]
+    public void UnblockingDuringTheCountdownSaysSo(bool endWithinAWeek, string expected)
+    {
+        var now = Deadline.AddHours(-3);
+        NotAllowed(now, Reason.Blocked);
+
+        _enforcer.Step(now.AddSeconds(50), new Verdict(true, Reason.Allowed, endWithinAWeek ? Deadline : null), Settings, Clock);
+
+        // On top of the countdown box, which can't be closed early: up at least 30 seconds, and as long as that one.
+        Assert.Equal((expected, Enforcer.CancelledNotice), _screen.Shown[^1]);
+        _enforcer.Step(now.AddSeconds(52), new Verdict(true, Reason.Allowed, endWithinAWeek ? Deadline : null), Settings, Clock);
+        Assert.Equal(2, _screen.Shown.Count); // once
+    }
+
+    [Fact]
+    public void TheCancelledBoxOutlastsTheOldOne()
+    {
+        var now = Deadline.AddHours(-3);
+        NotAllowed(now, Reason.Blocked);
+        _enforcer.Step(now.AddSeconds(10), new Verdict(true, Reason.Allowed, Deadline), Settings, Clock);
+        Assert.Equal(TimeSpan.FromSeconds(50), _screen.Shown[^1].Timeout); // the countdown box has 50 seconds left
+    }
+
+    [Fact]
+    public void ExtraTimeDuringTheWarningsSaysSoInOneBox()
+    {
+        Allowed(Deadline.AddMinutes(-15));
+        Allowed(Deadline.AddMinutes(-1));
+        var later = Deadline.AddMinutes(10);
+
+        Allowed(Deadline.AddSeconds(-50), later); // 10 minutes 50 seconds left: within the 15-minute warning
+
+        Assert.Equal(3, _screen.Shown.Count);
+        Assert.Equal(
+            ("Shutdown cancelled. This PC can now stay on until 21:10, 11 minutes from now. Save your work before then.", TimeSpan.FromSeconds(350)),
+            _screen.Shown[2]); // closes when the 5-minute warning is due
+        Assert.Equal("11 minutes warning sent (shutdown at 21:10)", _events[^1].Message);
+    }
+
+    [Fact]
+    public void ExtraTimeBeyondTheWarningsSaysSo()
+    {
+        Allowed(Deadline.AddMinutes(-5));
+        Allowed(Deadline.AddMinutes(-4), Deadline.AddMinutes(30));
+        Assert.Equal(("Shutdown cancelled. This PC can stay on until 21:30.", TimeSpan.FromMinutes(3)), _screen.Shown[^1]); // the 5-minute box had 3 minutes left
+    }
+
+    [Fact]
+    public void LessTimeIsntCalledCancelled()
+    {
+        Allowed(Deadline.AddMinutes(-15));
+        Allowed(Deadline.AddMinutes(-14), Deadline.AddMinutes(-5));
+        Assert.Equal("This PC will shut down in 9 minutes (at 20:55). Save your work now.", _screen.Shown[^1].Text);
+        Assert.DoesNotContain(_screen.Shown, s => s.Text.Contains("cancelled", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AShutdownIsSoonDuringAnyCountdownOrTheLastMinute()
+    {
+        var soon = AgentWorker.ShutdownSoon;
+        Assert.False(_enforcer.ShutdownWithin(Deadline, soon));
+        Allowed(Deadline.AddMinutes(-5));
+        Assert.False(_enforcer.ShutdownWithin(Deadline.AddMinutes(-5), soon));
+        Assert.True(_enforcer.ShutdownWithin(Deadline.AddSeconds(-60), soon));
+
+        _enforcer.NewSession();
+        NotAllowed(Deadline.AddHours(1));
+        Assert.True(_enforcer.ShutdownWithin(Deadline.AddHours(1), soon)); // the whole countdown
+        NotAllowed(Deadline.AddHours(1).AddSeconds(60));
+        Assert.False(_enforcer.ShutdownWithin(Deadline.AddHours(1).AddSeconds(60), soon)); // sent: nothing to wait for
     }
 
     [Fact]
