@@ -104,6 +104,12 @@ seconds, except that **the agent does the timing itself** (below):
 - **A new session** starts at service start and at every resume (sleep and Fast Startup). It reports `power_on` or
   `power_on_outside`. Outside allowed time, blocked, or with the clock set back, the `grace_seconds` countdown is
   shown, then the shutdown.
+- **A resume during the countdown carries on with it.** The test laptop uses Modern Standby, and Windows told the
+  service "resumed" about 6 seconds after it *went into* standby, sometimes more than once per sleep. Each one started
+  the countdown again and reported another power-on, so sleeping during the countdown bought another minute. Now a
+  resume while counting down (or after the shutdown was sent) changes nothing: no new event, and the countdown keeps
+  its end. If it ran out while the PC was asleep, the shutdown is sent on waking; someone who then signs in or unlocks
+  still gets 30 seconds (below). A resume at any other time is a new session, as before.
 - **A service restart isn't a power-on.** After an upgrade or a crash recovery the service starts in the middle of a
   session. If Windows has been up for 5 minutes or more, the agent logs "restarted" and reports no power-on event.
   Enforcement is as normal.
@@ -234,6 +240,12 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
 - **Offline, Wi-Fi off:** the 15, 5 and 1 minute warnings and the shutdown at the end of the allowed time; then
   switched on outside the hours from a full shutdown and from a Fast Startup shutdown: the countdown, then shutdown.
   At switch-on the countdown was shown to nobody (the sign-in screen), which led to showing it again on sign-in.
+  From sleep, the same; but the resume signals described above restarted the countdown (fixed). Back online, the
+  waiting events all went to the hub (the queue was empty) and the countdown under way was cancelled.
+- **Fast Startup never happened on this laptop.** It is switched on (`HiberbootEnabled` 1), but every boot in the event
+  log is a full start (Kernel-Boot event 27, "boot type 0x0"), probably because of the boot menu for its two Windows
+  installs. "Shut down" from the sign-in screen went into Modern Standby first, then shut down fully. So the Fast
+  Startup checks show a full shutdown here, and resuming from a Fast Startup image is still unchecked.
 
-*Still to check:* the counter across sleep, Fast Startup and a full shutdown; a BIOS set-back across a Fast Startup
-shutdown; plain Safe Mode; and Windows Home.
+*Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
+Windows); a BIOS set-back; plain Safe Mode; and Windows Home.

@@ -551,6 +551,37 @@ public sealed class AgentWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task AResumeDuringTheCountdownCarriesOnWithIt()
+    {
+        // Found on the test laptop (Modern Standby): Windows says "resumed" a few seconds after the PC goes into
+        // standby, so going to sleep during the countdown started it again, and reported another power-on each time.
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(8));
+        _wake.Resumed();
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(1, Countdowns);
+
+        foreach (var seconds in new[] { 6, 20, 20 })
+        {
+            _time.Advance(TimeSpan.FromSeconds(seconds));
+            _wake.Resumed();
+            await worker.StepAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.Equal(1, Countdowns);
+        Assert.Empty(_power.Shutdowns);
+        _time.Advance(TimeSpan.FromSeconds(14)); // 60 seconds after the countdown began
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Single(_power.Shutdowns);
+        Assert.Contains("Woke during the countdown: carrying on with it", _log.All, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ARestartWhileThePCIsOnIsNotAPowerOnButStillEnforces()
     {
         _time.Counter = TimeSpan.FromHours(2); // Windows has been up for two hours: an upgrade or a crash recovery

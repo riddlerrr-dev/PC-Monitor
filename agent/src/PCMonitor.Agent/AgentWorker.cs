@@ -921,7 +921,18 @@ internal sealed partial class AgentWorker : BackgroundService
             ReportClock(clockReport);
         }
 
-        StartSession(resumed: true);
+        // With Modern Standby, Windows says "resumed" a few seconds after the PC goes into standby, and may say it more
+        // than once. A countdown under way carries on, so sleeping can't start it again or report another power-on;
+        // if it ran out meanwhile, the shutdown is sent now.
+        if (_enforcer.CountingDown)
+        {
+            LogResumedInCountdown(_logger);
+        }
+        else
+        {
+            StartSession(resumed: true);
+        }
+
         SaveTime();
     }
 
@@ -1160,4 +1171,7 @@ internal sealed partial class AgentWorker : BackgroundService
 
     [LoggerMessage(51, LogLevel.Warning, "No saved plan: nothing is enforced until the hub sends one")]
     private static partial void LogNoPlan(ILogger logger);
+
+    [LoggerMessage(55, LogLevel.Information, "Woke during the countdown: carrying on with it")]
+    private static partial void LogResumedInCountdown(ILogger logger);
 }

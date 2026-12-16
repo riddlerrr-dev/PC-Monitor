@@ -66,6 +66,9 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// <summary>Whether the agent means to shut the PC down: warned of, counting down, or sent.</summary>
     public bool ShutdownPending => _pending is not null;
 
+    /// <summary>Counting down to a shutdown, or one was sent: a resume now carries on rather than starting again.</summary>
+    public bool CountingDown => _pending is { } p && (p.Deadline is null || p.Sent);
+
     /// <summary>The PC was switched on, woke up, or the agent started: start again from nothing.</summary>
     public void NewSession()
     {

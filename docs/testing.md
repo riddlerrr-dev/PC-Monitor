@@ -523,8 +523,12 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
    Set the schedule so that now isn't allowed (the agent only learns this while online, so set it first and wait for
    a check-in, then go offline). Then:
    - a full shutdown (`shutdown /s /t 0`), then switch it on: the countdown, then shutdown;
-   - the same after **Start → Power → Shut down** with Fast Startup on (a resume, not a fresh start);
-   - the same after sleep (**Start → Power → Sleep**, then wake it).
+   - the same after **Start → Power → Shut down** with Fast Startup on (a resume, not a fresh start). Check it
+     really was one: `Get-WinEvent -FilterHashtable @{LogName='System'; Id=27} -MaxEvents 1` says "boot type was
+     0x1" after a Fast Startup boot and 0x0 after a full start. On the test laptop it is always 0x0 (see 0004);
+   - the same after sleep (**Start → Power → Sleep**, then wake it);
+   - sleep *during* the countdown, then wake it: the countdown carries on rather than starting again ("Woke during
+     the countdown: carrying on with it" in the local log, and no second "PC turned on…" event).
 
    Turn Wi-Fi on again: the test hub gets the "PC turned on…" and "Shutdown sent" events, marked "reported late",
    with the times they happened.
