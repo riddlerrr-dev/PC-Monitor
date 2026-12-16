@@ -434,7 +434,7 @@ internal sealed partial class AgentWorker : BackgroundService
         if (check.State != FolderState.Locked)
         {
             store.DiscardRequest();
-            LogRequestOnLooseFolder(_logger, check.State, check.Problem ?? "");
+            LogRequestOnLooseFolder(_logger, check.Problem is { } why ? $"{check.State}: {why}" : check.State.ToString());
             if (check.State == FolderState.Replaced)
             {
                 VerifyFolder();
@@ -1106,8 +1106,8 @@ internal sealed partial class AgentWorker : BackgroundService
     [LoggerMessage(33, LogLevel.Warning, "{File} was missing or not the agent's own, so it was written again from memory")]
     private static partial void LogWroteBack(ILogger logger, string file);
 
-    [LoggerMessage(34, LogLevel.Warning, "A pairing request was found while the data folder wasn't locked down ({State} {Problem}); it was deleted unread and nothing was done")]
-    private static partial void LogRequestOnLooseFolder(ILogger logger, FolderState state, string problem);
+    [LoggerMessage(34, LogLevel.Warning, "A pairing request was found while the data folder wasn't locked down ({Found}); it was deleted unread and nothing was done")]
+    private static partial void LogRequestOnLooseFolder(ILogger logger, string found);
 
     [LoggerMessage(35, LogLevel.Information, "Reached the hub: its time is trusted again, after the PC's clock was found set back")]
     private static partial void LogClockTrustedAgain(ILogger logger);

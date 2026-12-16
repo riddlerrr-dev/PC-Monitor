@@ -110,9 +110,9 @@ The machine running Claude Code is the owner's everyday PC and is **only for wri
 - On this machine, Python packages (via uv), Node.js and Playwright's test browser may be used for the automated
   checks. Install npm packages only inside the repo or a temporary folder, never in the home folder. Ask before
   installing any other software.
-- **Test PC:** a spare laptop, named `pc-monitor-test`, with two Windows 11 installs side by side: Pro, reached
-  with `ssh test-pc`, and Home, reached with `ssh test-pc-home` (one runs at a time; the test hub pairs with one at a
-  time). Copy builds there and run installs and tests over SSH. Each has an `Admin` account for this and a throwaway
+- **Test PC:** a spare laptop with two Windows 11 installs side by side: Pro (`pc-monitor-test-pro`, reached with
+  `ssh test-pc-pro`) and Home (`pc-monitor-test-home`, reached with `ssh test-pc-home`). One runs at a time, and the
+  test hub pairs with one at a time. Copy builds there and run installs and tests over SSH. Each has an `Admin` account for this and a throwaway
   `Child` account, which is the only account that may be demoted, locked out or graduated. Ask the owner to make a
   restore point before the first install of a new build. The agent enforces, so it can shut the laptop down.
 - **Test hub:** a separate Docker instance on the owner's Docker box (`docker-compose.test.yml`), on port **8081**,

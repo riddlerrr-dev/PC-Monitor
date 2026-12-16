@@ -5,8 +5,8 @@ everyday development PC, the real hub or the real child's PC.
 
 | Part | What it is |
 |---|---|
-| Development PC | Where code is written and built. Reaches the laptop with `ssh test-pc`. Nothing of PC Monitor is installed on it |
-| Test laptop | A spare Windows 11 laptop named `pc-monitor-test`, with an `Admin` account and a throwaway `Child` account |
+| Development PC | Where code is written and built. Reaches the laptop with `ssh test-pc-pro` or `ssh test-pc-home`. Nothing of PC Monitor is installed on it |
+| Test laptop | A spare laptop with two Windows 11 installs, Pro (`pc-monitor-test-pro`) and Home (`pc-monitor-test-home`), each with an `Admin` account and a throwaway `Child` account |
 | Test hub | A second PC Monitor in Docker on the Docker machine, on port **8081** (dashboard) and **8444** (agent API, HTTPS), managing only the test laptop |
 
 ## Safety rules
@@ -38,7 +38,7 @@ builds folder and agent. [Two Windows](#two-windows-pro-and-home) explains how t
 
 ### Accounts
 
-Name the laptop `pc-monitor-test` (**Settings → System → About → Rename this PC**). Sign in with a **local**
+Name the install `pc-monitor-test-pro` or `pc-monitor-test-home` (**Settings → System → About → Rename this PC**). Sign in with a **local**
 administrator account called `Admin`, with a password you don't use anywhere else. Then, in PowerShell as
 administrator, create the child account as a standard user:
 
@@ -77,13 +77,15 @@ Start-Service sshd
 
 ### Keys
 
-Two machines log in to the laptop, each with its own key: the development PC and the test hub.
+Two machines log in to each install, each with its own key: the development PC and the test hub. The development PC
+has one key per install, so the `administrators_authorized_keys` of each shows which is which.
 
-**On the development PC** (press Enter twice for no passphrase, so tools can use the key unattended):
+**On the development PC** (press Enter twice for no passphrase, so tools can use the key unattended). For the Pro
+install, and again with `home` for the Home one:
 
 ```powershell
-ssh-keygen -t ed25519 -f $HOME\.ssh\pc_monitor_test -C pc-monitor-test-dev
-Get-Content $HOME\.ssh\pc_monitor_test.pub
+ssh-keygen -t ed25519 -f $HOME\.ssh\pc_monitor_test_pro -C pc-monitor-test-pro-dev
+Get-Content $HOME\.ssh\pc_monitor_test_pro.pub
 ```
 
 **On the Docker machine**, get a separate copy of the project for the test hub. Keep it apart from the real hub's
@@ -97,30 +99,40 @@ ssh-keygen -t ed25519 -f test-data/ssh/id_ed25519 -N "" -C pc-monitor-test-hub
 cat test-data/ssh/id_ed25519.pub
 ```
 
-**On the laptop**, in PowerShell as administrator, add both printed lines. `Admin` is an administrator, so
-Windows reads its keys from this file only:
+**On each install**, in PowerShell as administrator, add the development PC's key for that install and the test
+hub's key. `Admin` is an administrator, so Windows reads its keys from this file only:
 
 ```powershell
 $keys = "$env:ProgramData\ssh\administrators_authorized_keys"
-Add-Content -Encoding ascii -Path $keys -Value 'ssh-ed25519 AAAA...development PC... pc-monitor-test-dev'
+Add-Content -Encoding ascii -Path $keys -Value 'ssh-ed25519 AAAA...development PC... pc-monitor-test-pro-dev'
 Add-Content -Encoding ascii -Path $keys -Value 'ssh-ed25519 AAAA...test hub... pc-monitor-test-hub'
 icacls.exe $keys /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"
 ```
 
-### `ssh test-pc` from the development PC
+### `ssh test-pc-pro` and `ssh test-pc-home` from the development PC
 
-Add this to `C:\Users\<you>\.ssh\config` (a file named just `config`, not `config.txt`), using the laptop's
-address. Both `ssh test-pc` and `ssh pc-monitor-test` then work:
+Both installs use the same network card, so they get the same IP address (turn **Random hardware addresses** off in
+each), but each has its own SSH host key. Each gets its own name, with a `HostKeyAlias` so that `known_hosts` keeps
+the two keys apart instead of warning that the key has changed. Add this to `C:\Users\<you>\.ssh\config` (a file
+named just `config`, not `config.txt`), using the laptop's address:
 
 ```
-Host test-pc pc-monitor-test
+Host test-pc-pro pc-monitor-test-pro
     HostName 192.168.1.60
+    HostKeyAlias pc-monitor-test-pro
     User Admin
-    IdentityFile ~/.ssh/pc_monitor_test
+    IdentityFile ~/.ssh/pc_monitor_test_pro
+    IdentitiesOnly yes
+
+Host test-pc-home pc-monitor-test-home
+    HostName 192.168.1.60
+    HostKeyAlias pc-monitor-test-home
+    User Admin
+    IdentityFile ~/.ssh/pc_monitor_test_home
     IdentitiesOnly yes
 ```
 
-On the laptop, show its host key fingerprint:
+On the install, show its host key fingerprint:
 
 ```powershell
 ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub
@@ -129,41 +141,19 @@ ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub
 Then connect from the development PC. Type `yes` only if the `SHA256:...` fingerprint it shows is the same:
 
 ```powershell
-ssh test-pc whoami
+ssh test-pc-pro hostname
 ```
 
-It should print `pc-monitor-test\admin` without asking for a password. If it asks for a password, run
-`ssh -v test-pc whoami`: it should say `Offering public key: ...pc_monitor_test`. If it tries only the default key
-names (`id_rsa`, `id_ed25519` and so on), the `config` entry isn't being used.
+It should print `pc-monitor-test-pro` without asking for a password. If it asks for a password, run
+`ssh -v test-pc-pro hostname`: it should say `Offering public key: ...pc_monitor_test_pro`. If it tries only the default
+key names (`id_rsa`, `id_ed25519` and so on), the `config` entry isn't being used. Only the Windows that is running
+answers; a host key warning on the other name means the other Windows is running.
 
-Once that works, turn password logins off. On the laptop, open `C:\ProgramData\ssh\sshd_config` in Notepad as
-administrator, add `PasswordAuthentication no` as the **first line**, save, and run `Restart-Service sshd`. Check
-`ssh test-pc whoami` still works.
+Once that works, turn password logins off. On the install, open `C:\ProgramData\ssh\sshd_config` in Notepad as
+administrator, add `PasswordAuthentication no` as the **first line**, save, and run `Restart-Service sshd`. Check the
+`ssh` command still works.
 
 ### Two Windows: Pro and Home
-
-Both installs use the same network card, so they get the same IP address, but each has its own SSH host key. Give
-each its own name on the development PC, with a `HostKeyAlias` so that `known_hosts` keeps both keys apart instead of
-warning that the key has changed. The `config` entry above then becomes:
-
-```
-Host test-pc pc-monitor-test
-    HostName 192.168.1.60
-    HostKeyAlias pc-monitor-test-pro
-    User Admin
-    IdentityFile ~/.ssh/pc_monitor_test
-    IdentitiesOnly yes
-
-Host test-pc-home
-    HostName 192.168.1.60
-    HostKeyAlias pc-monitor-test-home
-    User Admin
-    IdentityFile ~/.ssh/pc_monitor_test
-    IdentitiesOnly yes
-```
-
-`test-pc` is the Pro install and `test-pc-home` the Home one. Check each fingerprint the first time, as above. Only
-the Windows that is running answers. A host key warning on the other name means the wrong Windows is running.
 
 **Switching.** At start-up the boot menu lists both installs. To choose without being at the laptop, over SSH:
 
@@ -179,9 +169,13 @@ bcdedit.exe /default <identifier>         # or: make it the one that starts by d
 its saved plan (the hub now refuses it). If its clock is ever found set back, it stays outside allowed hours
 until it reaches a hub that accepts it. So when you go back to it, pair it again first, or remove its agent.
 
+**The test hub's SSH** keeps one host key for the laptop's address (`test-data/known_hosts`). With `DRY_RUN=true` it
+doesn't log in, so this only matters with dry run off: then repeat the `ssh-keyscan` step in section 2 for whichever
+install is running.
+
 ### Restore point
 
-On the laptop, search for **Create a restore point**, choose drive C:, press **Configure** and turn protection on,
+Each install has its own restore points. On the install, search for **Create a restore point**, choose drive C:, press **Configure** and turn protection on,
 then press **Create**. Name it "Clean test laptop".
 
 ## 2. Set up the test hub
@@ -271,7 +265,8 @@ Builds go in `C:\ProgramData\PCMonitorBuilds`, which only administrators can cha
 under `C:\` (such as `C:\PCMonitorBuilds`): it inherits permissions that let any signed-in user add and change
 files, so `Child` could swap a build before it is installed.
 
-**First time only**, on the laptop in PowerShell as administrator (over `ssh test-pc`, type `powershell` first):
+**First time only**, on each install in PowerShell as administrator (over `ssh test-pc-pro` or `ssh test-pc-home`,
+type `powershell` first):
 
 ```powershell
 $builds = "$env:ProgramData\PCMonitorBuilds"
@@ -289,7 +284,7 @@ development PC:
 ```powershell
 $run = <run id>                                        # from the Actions page or: gh run list -b <branch>
 gh run download $run -n agent -D "$env:TEMP\agent-$run"
-scp -r "$env:TEMP\agent-$run" test-pc:C:/ProgramData/PCMonitorBuilds/
+scp -r "$env:TEMP\agent-$run" test-pc-pro:C:/ProgramData/PCMonitorBuilds/    # or test-pc-home
 Remove-Item -Recurse "$env:TEMP\agent-$run"
 ```
 
@@ -298,7 +293,7 @@ which lists every file in the build). Copy it from GitHub, not from the laptop. 
 that `SHA256SUMS` must give the same value, and the install script checks it again, along with every file.
 
 Ask for a restore point before installing a new build for the first time. Installs and checks are run over
-`ssh test-pc`. Anything that appears on screen, such as a warning or a message, has to be watched on the laptop
+`ssh test-pc-pro` or `ssh test-pc-home`. Anything that appears on screen, such as a warning or a message, has to be watched on the laptop
 while signed in as `Child`.
 
 The hub can really shut the laptop down, which ends any SSH session. Be ready to switch it on again by hand.
@@ -390,7 +385,7 @@ where nothing listens, such as `-Port 9999`: it must answer "Couldn't reach … 
 
 ### Checks
 
-At the laptop, `Child` (a standard user) is signed in. The other steps are over `ssh test-pc` as `Admin`.
+At the laptop, `Child` (a standard user) is signed in. The other steps are over SSH as `Admin`.
 
 1. **`Child` can't touch it.** Signed in as `Child`, in PowerShell:
 
@@ -459,7 +454,7 @@ At the laptop, `Child` (a standard user) is signed in. The other steps are over 
    and no repeated start-ups (the event log has one "Service started successfully" for the Safe Mode boot). Repeat with
    `bcdedit.exe /set $entry safeboot network` and `/bootsequence $entry`. This time the log shows "started (in Safe
    Mode with Networking)" and "Checked in". Wi-Fi doesn't come up in Safe Mode, so this needs an Ethernet cable
-   (through the USB dock, the laptop gets another address; `Resolve-DnsName pc-monitor-test` finds it). Without one
+   (through the USB dock, the laptop gets another address; `Resolve-DnsName pc-monitor-test-pro` finds it). Without one
    the agent just keeps retrying, as in plain Safe Mode. Afterwards, `bcdedit.exe /delete $entry`.
 6. **Network cable out.** Note `(Get-Process PCMonitor.Agent).StartTime`. Unplug the cable (and turn Wi-Fi off) for
    about 5 minutes, then plug it back in. The local log shows the waits growing (15, 30, 60, 120, 240 seconds), then a
@@ -620,7 +615,7 @@ docker compose -f docker-compose.test.yml up -d --build
 3. Put `Child` back to standard or administrator with the commands under [Accounts](#accounts). If the account
    is in a bad state, delete it in Settings and create it again.
 4. If it's still not right, run `rstrui.exe` and go back to a restore point. A restore point covers Windows and
-   installed programs, not personal files. Check `ssh test-pc whoami` afterwards.
+   installed programs, not personal files. Check `ssh test-pc-pro hostname` (or `test-pc-home`) afterwards.
 
 If Windows is reinstalled, the laptop gets a new host key. Remove the old one on the development PC with
 `ssh-keygen -R <laptop IP>`, repeat the `ssh-keyscan` step on the Docker machine, and add both keys again.
