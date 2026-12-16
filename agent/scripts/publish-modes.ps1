@@ -11,7 +11,7 @@
     comparison, and restore into a scratch lock file, so they can't change the committed ones.
 
     Each mode's folder gets a SHA256SUMS file listing every file in it. Its own SHA-256 is the "build hash" that
-    install-hello.ps1 checks, so one value covers every file in the build.
+    install-agent.ps1 checks, so one value covers every file in the build.
 
 .EXAMPLE
     ./scripts/publish-modes.ps1 -Out ../agent-out -Summary $env:GITHUB_STEP_SUMMARY
@@ -89,7 +89,7 @@ if ($Summary) {
         '## Windows agent: publish modes'
         ''
         'Sizes exclude debug symbols. **Build hash** is the SHA-256 of the folder''s `SHA256SUMS`, which'
-        '`install-hello.ps1 -Sha256` checks; it covers every file in that folder.'
+        '`install-agent.ps1 -Sha256` checks; it covers every file in that folder.'
         ''
         '| Mode | Files | Size (MB) | PCMonitor.Agent.exe SHA-256 | Build hash |'
         '|---|---:|---:|---|---|'

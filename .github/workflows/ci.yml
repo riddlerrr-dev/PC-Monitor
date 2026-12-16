@@ -125,15 +125,15 @@ jobs:
       - run: dotnet build --no-restore -c Release
       - run: dotnet test --no-build -c Release
       # Publishes the chosen mode (Native AOT) and adds its size, SHA-256 and build hash to the run's summary. The
-      # build hash is what install-hello.ps1 checks on the test laptop (docs/testing.md). The decision record's
+      # build hash is what install-agent.ps1 checks on the test laptop (docs/testing.md). The decision record's
       # comparison of all five modes came from running this script without -Modes.
       - name: Publish and measure
         run: ./scripts/publish-modes.ps1 -Out ../agent-out -Modes aot -Summary $env:GITHUB_STEP_SUMMARY
       - name: Add the install scripts
-        run: Copy-Item scripts/install-hello.ps1, scripts/uninstall-hello.ps1, scripts/verify-build.ps1 ../agent-out/
+        run: Copy-Item scripts/install-agent.ps1, scripts/uninstall-agent.ps1, scripts/verify-build.ps1, scripts/pair.ps1 ../agent-out/
       - uses: actions/upload-artifact@v7
         with:
-          name: agent-hello
+          name: agent
           path: agent-out
           retention-days: 14
           if-no-files-found: error

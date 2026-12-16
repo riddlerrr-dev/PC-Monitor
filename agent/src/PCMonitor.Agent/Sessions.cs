@@ -54,35 +54,3 @@ internal static class SessionPicker
             : null;
     }
 }
-
-/// <summary>
-/// Remembers which sign-ins have had the hello-world message, so each one gets it once. A sign-in is keyed by its
-/// session and user: Windows gives each new sign-in a new session, and a session reused by someone else is new.
-/// </summary>
-internal sealed class GreetingTracker
-{
-    private readonly HashSet<(uint Id, string User)> _done = [];
-
-    public bool IsNew(SessionInfo session)
-    {
-        ArgumentNullException.ThrowIfNull(session);
-        return !_done.Contains(Key(session));
-    }
-
-    public void MarkDone(SessionInfo session)
-    {
-        ArgumentNullException.ThrowIfNull(session);
-        _done.Add(Key(session));
-    }
-
-    /// <summary>Forgets sign-ins that have ended, so the set doesn't grow for ever.</summary>
-    public void KeepOnly(IEnumerable<SessionInfo> current)
-    {
-        var live = current.Select(Key).ToHashSet();
-        _done.IntersectWith(live);
-    }
-
-    public int Count => _done.Count;
-
-    private static (uint, string) Key(SessionInfo s) => (s.Id, s.UserName.ToUpperInvariant());
-}

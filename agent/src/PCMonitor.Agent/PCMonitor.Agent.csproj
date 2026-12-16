@@ -10,8 +10,10 @@
     <IsAotCompatible>true</IsAotCompatible>
     <PublishAot>true</PublishAot>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <!-- The hello-world has no settings: nothing is read from appsettings.json or the environment. -->
+    <!-- No settings files: nothing is read from appsettings.json or the environment (see Program.cs). -->
     <UserSecretsId />
+    <!-- Sent to the hub at each check-in. The SDK adds "+<commit>", which AgentInfo shortens to 7 characters. -->
+    <Version>0.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

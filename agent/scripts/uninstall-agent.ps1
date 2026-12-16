@@ -1,11 +1,13 @@
 <#
 .SYNOPSIS
-    Removes the hello-world PC Monitor agent service and everything install-hello.ps1 added. TEST LAPTOP ONLY.
+    Removes the PC Monitor agent service and everything install-agent.ps1 added, including its data folder and token.
+    TEST LAPTOP ONLY.
 
 .DESCRIPTION
     Run as an administrator:
-        powershell -ExecutionPolicy Bypass -File uninstall-hello.ps1
-    Safe to run more than once. Ends by checking that nothing is left behind.
+        powershell -ExecutionPolicy Bypass -File uninstall-agent.ps1
+    Safe to run more than once. Ends by checking that nothing is left behind. It doesn't unpair the PC on the hub:
+    press Unpair in Settings > Paired PC for that.
 #>
 [CmdletBinding()]
 param()
@@ -16,6 +18,7 @@ Set-StrictMode -Version Latest
 $ServiceName = 'PCMonitorAgent'
 $ProductDir = Join-Path $env:ProgramFiles 'PC Monitor'
 $InstallDir = Join-Path $ProductDir 'Agent'
+$DataDir = Join-Path $env:ProgramData 'PCMonitor'
 $Keys = @(
     "HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\$ServiceName"
     "HKLM:\SYSTEM\CurrentControlSet\Control\SafeBoot\Network\$ServiceName"
@@ -49,9 +52,16 @@ if ((Test-Path -LiteralPath $ProductDir) -and -not (Get-ChildItem -LiteralPath $
     Remove-Item -LiteralPath $ProductDir -Force
 }
 
+# The data folder holds the token. rmdir deletes links themselves and never follows them, unlike Remove-Item -Recurse
+# in Windows PowerShell 5.1, which can delete what a junction points to.
+if (Test-Path -LiteralPath $DataDir) {
+    & cmd.exe /d /c rmdir /s /q "`"$DataDir`""
+}
+
 $left = @()
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) { $left += "service $ServiceName" }
 $left += $Keys | Where-Object { Test-Path -Path $_ }
 if (Test-Path -LiteralPath $InstallDir) { $left += $InstallDir }
+if (Test-Path -LiteralPath $DataDir) { $left += $DataDir }
 if ($left) { throw "Still there: $($left -join ', ')" }
-Write-Host 'Removed: no service, Safe Mode keys, event-log source or program folder left.'
+Write-Host 'Removed: no service, Safe Mode keys, event-log source, program folder or data folder left.'

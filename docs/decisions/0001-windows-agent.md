@@ -153,7 +153,8 @@ Standard users can create folders in ProgramData, and today's SSH setup puts `me
 already exists, the agent doesn't trust it: it takes ownership and resets the permissions, removing any inherited or
 extra entries, before using it. Anything else the agent writes there follows the same rule.
 
-The hello-world writes nothing there; it logs only to the Windows event log.
+The hello-world writes nothing there; it logs only to the Windows event log. #16 built this: see
+[0003-agent-local-state.md](0003-agent-local-state.md), which also covers links planted in the folder.
 
 ### One install, low memory, few dependencies, built in CI
 
