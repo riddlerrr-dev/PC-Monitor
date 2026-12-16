@@ -7,55 +7,33 @@ namespace PCMonitor.Agent;
 internal interface IPower
 {
     /// <summary>
-    /// Replaces any pending shutdown with a full shutdown (never Fast Startup's hibernation) in
-    /// <paramref name="seconds"/>, forcing programs to close. Returns null on success, or why it failed.
+    /// A full shutdown (never Fast Startup's hibernation) straight away, forcing programs to close. Returns null on
+    /// success, or why it failed.
     /// </summary>
-    string? Shutdown(int seconds, string reason);
-
-    /// <summary>Cancels a pending shutdown. Returns null on success, also when nothing was pending.</summary>
-    string? Cancel();
+    string? Shutdown(string reason);
 }
 
 /// <summary>
-/// <c>InitiateShutdownW</c> and <c>AbortSystemShutdownW</c> (docs/decisions/0001-windows-agent.md, "Shuts the PC
-/// down"), with the shutdown privilege turned on only for the call. A shutdown already pending is cancelled first, as
-/// the hub's <c>shutdown /a</c> then <c>shutdown /s</c> does, so the new time always applies.
+/// <c>InitiateShutdownW</c> (docs/decisions/0001-windows-agent.md, "Shuts the PC down"), with the shutdown privilege
+/// turned on only for the call. The agent times shutdowns itself (0004), so it is always sent with no delay: Windows
+/// then shows no notices of its own, and there is nothing pending to cancel with <c>shutdown /a</c>. A shutdown someone
+/// else scheduled is cancelled first, or Windows would keep to its time instead.
 /// </summary>
 internal sealed class WindowsPower : IPower
 {
-    public string? Shutdown(int seconds, string reason)
+    public string? Shutdown(string reason)
     {
         try
         {
             using var privilege = PrivilegeScope.Enable("SeShutdownPrivilege");
             NativeMethods.AbortSystemShutdownW(null); // nothing pending is fine
-            var grace = (uint)Math.Clamp(seconds, 0, (int)NativeMethods.MaxShutdownTimeout);
             var error = (int)NativeMethods.InitiateShutdownW(
                 null,
                 reason,
-                grace,
+                0,
                 NativeMethods.ShutdownPowerOff | NativeMethods.ShutdownForceOthers | NativeMethods.ShutdownForceSelf,
                 NativeMethods.ShutdownReasonPlanned);
             return error is 0 or NativeMethods.ErrorShutdownInProgress ? null : Describe(error);
-        }
-        catch (Win32Exception e)
-        {
-            return Describe(e.NativeErrorCode);
-        }
-    }
-
-    public string? Cancel()
-    {
-        try
-        {
-            using var privilege = PrivilegeScope.Enable("SeShutdownPrivilege");
-            if (NativeMethods.AbortSystemShutdownW(null))
-            {
-                return null;
-            }
-
-            var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
-            return error == NativeMethods.ErrorNoShutdownInProgress ? null : Describe(error);
         }
         catch (Win32Exception e)
         {

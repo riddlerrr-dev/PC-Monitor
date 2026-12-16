@@ -145,7 +145,8 @@ agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT; #16, #17): Agen
                               AllowedTimes.cs (plan windows, then the weekly backup), Enforcer.cs (warnings, countdown,
                               shutdown; a port of monitor.py), Power.cs (shutdown and messages), EventQueue.cs (events
                               and shown messages), Backoff.cs, FileLog.cs and SafeEventLog.cs (logs that never throw),
-                              Wake.cs (resume and network), Sessions.cs (SessionPicker), Native/ (Win32 calls)
+                              Wake.cs (resume and network), LoopWatchdog.cs (restarts a stuck service), Sessions.cs
+                              (SessionPicker), Native/ (Win32 calls)
 agent/tests/                  xUnit tests; fixtures/plan.json and fixtures/policy-cases.json are written by the hub's
                               tests (test_agent_plan_fixture.py, test_agent_policy_cases.py)
 agent/scripts/                publish-modes.ps1 (CI); verify-build, install-agent, uninstall-agent and pair.ps1 (test

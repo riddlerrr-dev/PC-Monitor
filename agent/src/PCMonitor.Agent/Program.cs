@@ -48,10 +48,16 @@ builder.Services.AddSingleton<IHubApi, HubClient>();
 builder.Services.AddSingleton(_ => new Backoff(Random.Shared));
 builder.Services.AddSingleton<INetworkEvents, WindowsNetworkEvents>();
 builder.Services.AddHostedService<NetworkWatch>();
+builder.Services.AddSingleton(services =>
+{
+    var logger = services.GetRequiredService<ILogger<LoopWatchdog>>();
+    return new LoopWatchdog(LoopWatchdog.AwakeTime, message => LoopWatchdog.EndService(logger, message));
+});
 builder.Services.AddSingleton(services => new AgentParts(
     new WindowsPower(),
     new ScreenMessenger(new PCMonitor.Agent.Native.WtsSessionApi(), services.GetRequiredService<ILogger<ScreenMessenger>>()),
-    new WindowsNetworkStatus()));
+    new WindowsNetworkStatus(),
+    services.GetRequiredService<LoopWatchdog>()));
 builder.Services.AddHostedService(services => new AgentWorker(
     services.GetRequiredService<ILogger<AgentWorker>>(),
     services.GetRequiredService<IDataFolder>(),

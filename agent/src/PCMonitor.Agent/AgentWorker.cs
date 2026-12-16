@@ -5,7 +5,7 @@ using PCMonitor.Agent.Native;
 namespace PCMonitor.Agent;
 
 /// <summary>Everything the main loop works with, apart from what the host provides.</summary>
-internal sealed record AgentParts(IPower Power, IMessenger Messenger, INetworkStatus Network);
+internal sealed record AgentParts(IPower Power, IMessenger Messenger, INetworkStatus Network, LoopWatchdog? Watchdog = null);
 
 /// <summary>
 /// The agent's one main loop. It locks the data folder down and loads what it saved. Then it pairs when an
@@ -44,6 +44,12 @@ internal sealed partial class AgentWorker : BackgroundService
     /// </summary>
     public static readonly TimeSpan WaitForHub = TimeSpan.FromMinutes(3);
 
+    /// <summary>
+    /// After this long in one pass, no new call to the hub is started (more events, acknowledgements): they wait for the
+    /// next pass. With each call limited to 20 seconds, a pass stays well inside the watchdog's limit.
+    /// </summary>
+    public static readonly TimeSpan HubTimePerPass = TimeSpan.FromSeconds(60);
+
     /// <summary>At most this many batches of events go to the hub after one check-in.</summary>
     public const int MaxBatchesPerCheckin = 10;
 
@@ -72,6 +78,7 @@ internal sealed partial class AgentWorker : BackgroundService
     private TimeSpan _nextLockdown;
     private TimeSpan _lockdownLogged;
     private TimeSpan _nextCheckin;
+    private TimeSpan _hubTimeUntil;
     private TimeSpan _nextVerify;
     private TimeSpan _nextTimeSave;
     private TimeSpan? _verifyLogged;
@@ -131,9 +138,13 @@ internal sealed partial class AgentWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         LogStarted(_logger, AgentInfo.Version, BootMode());
+        var watchdog = _parts.Watchdog;
+        watchdog?.Expect(TimeSpan.Zero);
+        watchdog?.Start();
         while (!stoppingToken.IsCancellationRequested)
         {
             TimeSpan wait;
+            watchdog?.Expect(TimeSpan.Zero);
             try
             {
                 wait = await StepAsync(stoppingToken).ConfigureAwait(false);
@@ -157,6 +168,7 @@ internal sealed partial class AgentWorker : BackgroundService
                 wait = PollEvery;
             }
 
+            watchdog?.Expect(wait);
             try
             {
                 await _wake.WaitAsync(wait, stoppingToken).ConfigureAwait(false);
@@ -167,6 +179,7 @@ internal sealed partial class AgentWorker : BackgroundService
             }
         }
 
+        watchdog?.Stop();
         LogStopping(_logger);
     }
 
@@ -184,6 +197,7 @@ internal sealed partial class AgentWorker : BackgroundService
     internal async Task<TimeSpan> StepAsync(CancellationToken cancellationToken)
     {
         var up = Up;
+        _hubTimeUntil = up + HubTimePerPass;
         if (_store is null)
         {
             if (up < _nextLockdown)
@@ -810,6 +824,11 @@ internal sealed partial class AgentWorker : BackgroundService
                 LogMessage(_logger, command.Id, result == "shown" ? "shown" : "not shown: nobody is signed in at the screen");
             }
 
+            if (Up >= _hubTimeUntil)
+            {
+                return; // acknowledged at the next check-in: the hub sends it again until then
+            }
+
             var status = await _hub.AckAsync(pairing.Address, pairing.Pin, pairing.Token, command.Id, result, cancellationToken)
                 .ConfigureAwait(false);
             if (status is not (HubStatus.Ok or HubStatus.NotFound))
@@ -842,7 +861,7 @@ internal sealed partial class AgentWorker : BackgroundService
             return;
         }
 
-        for (var i = 0; i < MaxBatchesPerCheckin && events.Count > 0; i++)
+        for (var i = 0; i < MaxBatchesPerCheckin && events.Count > 0 && Up < _hubTimeUntil; i++)
         {
             var batch = events.NextBatch();
             var reply = await _hub.SendEventsAsync(pairing.Address, pairing.Pin, pairing.Token, batch, cancellationToken)

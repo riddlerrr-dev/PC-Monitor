@@ -27,7 +27,7 @@ public class EnforcerTests
         _enforcer.Step(now, new Verdict(false, reason, null), settings ?? Settings, Clock);
 
     [Fact]
-    public void EachWarningIsSentOncePerDeadlineWithTodaysWording()
+    public void EachWarningIsSentOncePerDeadlineAndTheShutdownAtTheDeadline()
     {
         for (var now = Deadline.AddMinutes(-20); now < Deadline; now = now.AddSeconds(2))
         {
@@ -43,10 +43,14 @@ public class EnforcerTests
             ["15 minutes warning sent (shutdown at 21:00)", "5 minutes warning sent (shutdown at 21:00)", "1 minute warning sent (shutdown at 21:00)"],
             _events.Select(e => e.Message));
         Assert.All(_events, e => Assert.Equal("warning", e.Type));
-        // Windows' shutdown is scheduled for the deadline each time.
-        Assert.Equal([900, 300, 60], _power.Shutdowns.Select(s => s.Seconds));
         // Each box closes when the next warning comes, or at the deadline.
         Assert.Equal([TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(1)], _screen.Shown.Select(s => s.Timeout));
+        // Nothing is scheduled in Windows ahead of time (it would show its own notices, and shutdown /a could cancel it).
+        Assert.Empty(_power.Shutdowns);
+
+        NotAllowed(Deadline);
+        Assert.Equal(["PC Monitor: outside allowed hours."], _power.Shutdowns);
+        Assert.Equal(3, _events.Count); // as with the hub: the warnings, then the shutdown itself
     }
 
     [Fact]
@@ -62,51 +66,52 @@ public class EnforcerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void UnblockingCancelsTheCountdownEvenWithNoEndInSight(bool endWithinAWeek)
+    public void UnblockingCallsOffTheCountdownEvenWithNoEndInSight(bool endWithinAWeek)
     {
         // Found on the test laptop: unblocked during the countdown, with the whole day allowed (no deadline within a
         // week), the countdown wasn't cancelled and the PC shut down.
         var now = Deadline.AddHours(-3);
         var deadline = endWithinAWeek ? Deadline : (DateTimeOffset?)null;
         NotAllowed(now, Reason.Blocked);
-        Assert.Single(_power.Shutdowns);
 
         _enforcer.Step(now.AddSeconds(20), new Verdict(true, Reason.Allowed, deadline), Settings, Clock);
 
-        Assert.Equal(1, _power.Cancels);
         Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+        Assert.False(_enforcer.ShutdownPending);
         _enforcer.Step(now.AddMinutes(5), new Verdict(true, Reason.Allowed, deadline), Settings, Clock);
-        Assert.Single(_power.Shutdowns); // nothing new sent
+        Assert.Empty(_power.Shutdowns); // the countdown's end passed: nothing sent
     }
 
     [Fact]
-    public void ExtraTimeCancelsTheShutdownAndWarningsStartAgain()
+    public void ExtraTimeCallsOffTheShutdownAndWarningsStartAgain()
     {
         Allowed(Deadline.AddMinutes(-15));
         Allowed(Deadline.AddMinutes(-5));
         var later = Deadline.AddMinutes(30);
         Allowed(Deadline.AddMinutes(-4), later);
-        Assert.Equal(1, _power.Cancels);
-        Assert.Contains("now allowed until 21:30", _log.All, StringComparison.Ordinal);
+        Assert.Contains("Cancelled the pending shutdown: now allowed until 21:30", _log.All, StringComparison.Ordinal);
         Assert.Equal(2, _events.Count); // no warning yet for 21:30: 34 minutes away
+        Allowed(Deadline.AddSeconds(5), later);
+        Assert.Empty(_power.Shutdowns); // 21:00 passed while allowed
         Allowed(later.AddMinutes(-15), later);
         Assert.Equal("15 minutes warning sent (shutdown at 21:30)", _events[^1].Message);
     }
 
     [Fact]
-    public void AfterTheDeadlineItWaitsForWindowsThenShutsDownAgainAtOnce()
+    public void AtTheDeadlineItShutsDownAtOnceAndAgainIfStillOn()
     {
         Allowed(Deadline.AddMinutes(-1));
-        // Windows should have shut down at 21:00. If it is still on (shutdown /a), the agent steps in.
-        NotAllowed(Deadline.AddSeconds(10));
+        NotAllowed(Deadline);
         Assert.Single(_power.Shutdowns);
+        NotAllowed(Deadline.AddSeconds(10)); // Windows is shutting down
+        Assert.Single(_power.Shutdowns);
+
+        // Still on 30 seconds later: sent again, and reported as the hub does.
         NotAllowed(Deadline + Enforcer.RetryAfterShutdown);
         Assert.Equal(2, _power.Shutdowns.Count);
-        Assert.Equal(0, _power.Shutdowns[^1].Seconds);
         Assert.Equal(("shutdown_sent", "Shutdown sent immediately, outside allowed hours"), _events[^1]);
         Assert.Equal("It's outside the allowed hours. Shutting down now.", _screen.Shown[^1].Text);
 
-        // Cancelled again: again 30 seconds later, counted.
         NotAllowed(Deadline + Enforcer.RetryAfterShutdown + Enforcer.RetryAfterShutdown);
         Assert.Equal("Shutdown sent immediately, outside allowed hours (attempt 2)", _events[^1].Message);
     }
@@ -116,17 +121,22 @@ public class EnforcerTests
     {
         var now = Deadline.AddHours(1);
         NotAllowed(now);
-        Assert.Equal((60, "PC Monitor: outside allowed hours."), _power.Shutdowns.Single());
-        Assert.Equal("It's outside the allowed hours. Shutting down in 60 seconds. Save your work.", _screen.Shown.Single().Text);
+        Assert.Empty(_power.Shutdowns); // counted down by the agent, not by Windows
+        var box = _screen.Shown.Single();
+        Assert.Equal("It's outside the allowed hours. Shutting down in 60 seconds. Save your work.", box.Text);
+        Assert.Equal(TimeSpan.FromSeconds(60), box.Timeout);
         Assert.Equal(("shutdown_sent", "Shutdown sent in 60s, outside allowed hours"), _events.Single());
 
-        // Nothing more while Windows counts down, and a little after.
+        NotAllowed(now.AddSeconds(59));
+        Assert.Empty(_power.Shutdowns);
         NotAllowed(now.AddSeconds(60));
+        Assert.Equal(["PC Monitor: outside allowed hours."], _power.Shutdowns);
+        Assert.Single(_events);
+
         NotAllowed(now.AddSeconds(89));
         Assert.Single(_power.Shutdowns);
-        // shutdown /a as Child: still on 30 seconds after the countdown, so it shuts down at once.
-        NotAllowed(now.AddSeconds(90));
-        Assert.Equal(0, _power.Shutdowns[^1].Seconds);
+        NotAllowed(now.AddSeconds(90)); // still on 30 seconds later
+        Assert.Equal(2, _power.Shutdowns.Count);
         Assert.Equal("Shutdown sent immediately, outside allowed hours (attempt 2)", _events[^1].Message);
     }
 
@@ -135,9 +145,10 @@ public class EnforcerTests
     {
         Allowed(Deadline.AddMinutes(-15));
         NotAllowed(Deadline.AddMinutes(-14), Reason.Blocked);
-        Assert.Equal(60, _power.Shutdowns[^1].Seconds);
         Assert.Equal("This PC is blocked right now. Shutting down in 60 seconds. Save your work.", _screen.Shown[^1].Text);
         Assert.Equal("Shutdown sent in 60s, blocked", _events[^1].Message);
+        NotAllowed(Deadline.AddMinutes(-13), Reason.Blocked);
+        Assert.Equal(["PC Monitor: blocked."], _power.Shutdowns);
     }
 
     [Fact]
@@ -149,24 +160,15 @@ public class EnforcerTests
     }
 
     [Fact]
-    public void BecomingAllowedCancelsTheCountdown()
-    {
-        NotAllowed(Deadline.AddHours(-6), Reason.Blocked);
-        Allowed(Deadline.AddHours(-6).AddSeconds(20)); // unblocked from the dashboard
-        Assert.Equal(1, _power.Cancels);
-        Assert.False(_enforcer.ShutdownPending);
-    }
-
-    [Fact]
-    public void PausedEnforcementCancelsAndDoesNothingElse()
+    public void PausedEnforcementCallsOffAndDoesNothingElse()
     {
         Allowed(Deadline.AddMinutes(-5));
         var paused = Settings with { Enabled = false };
         NotAllowed(Deadline.AddMinutes(10), settings: paused);
-        Assert.Equal(1, _power.Cancels);
+        Assert.Contains("Cancelled the pending shutdown: enforcement is paused", _log.All, StringComparison.Ordinal);
         NotAllowed(Deadline.AddHours(1), settings: paused);
-        Assert.Single(_power.Shutdowns);
-        Assert.Equal(1, _power.Cancels);
+        Assert.Empty(_power.Shutdowns);
+        Assert.False(_enforcer.ShutdownPending);
     }
 
     [Fact]
@@ -181,15 +183,14 @@ public class EnforcerTests
         }
 
         var failures = _events.Where(e => e.Type == "shutdown_failed").Select(e => e.Message).ToList();
-        Assert.Equal(4, failures.Count); // 30 tries, at most one every 10 seconds: the 1st, 10th, 20th and 30th
+        // The countdown ends after 60 seconds; then 24 tries, at most one every 10 seconds: the 1st, 10th and 20th.
+        Assert.Equal(3, failures.Count);
         Assert.Equal("Shutdown command failed, retrying: Windows error 5 (Access is denied.)", failures[0]);
         Assert.EndsWith("(failed 10 times in a row)", failures[1], StringComparison.Ordinal);
-        Assert.Empty(_screen.Shown); // nothing shown until a shutdown is really on its way
 
         _power.Failure = null;
         NotAllowed(now.AddSeconds(10));
         Assert.Single(_power.Shutdowns);
-        Assert.Equal(60, _power.Shutdowns[0].Seconds);
     }
 
     [Fact]

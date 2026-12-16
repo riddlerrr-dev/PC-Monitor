@@ -13,11 +13,7 @@ internal static partial class NativeMethods
     // SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED
     public const uint ShutdownReasonPlanned = 0x8000_0000;
 
-    /// <summary>MAX_SHUTDOWN_TIMEOUT: the longest grace period Windows accepts (10 years).</summary>
-    public const uint MaxShutdownTimeout = 10 * 365 * 24 * 60 * 60;
-
     public const int ErrorShutdownInProgress = 1115;
-    public const int ErrorNoShutdownInProgress = 1116;
     public const int ErrorShutdownIsScheduled = 1190;
 
     /// <summary>Returns a Win32 error code: 0 on success. Not SetLastError: the result is the error.</summary>
@@ -28,4 +24,12 @@ internal static partial class NativeMethods
     [LibraryImport("advapi32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool AbortSystemShutdownW(string? machineName);
+
+    /// <summary>
+    /// Time since Windows started in 100-nanosecond units, not counting sleep or hibernation (unlike GetTickCount64),
+    /// so the loop watchdog doesn't mistake a sleep for a stall.
+    /// </summary>
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool QueryUnbiasedInterruptTime(out ulong unbiasedTime);
 }

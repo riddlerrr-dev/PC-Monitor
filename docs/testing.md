@@ -507,15 +507,18 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
 1. **Warnings and extra time (online).** Set the end of today's allowed time to about 20 minutes from now. Warnings
    appear at 15, 5 and 1 minutes ("This PC will shut down in 5 minutes (at 21:00). Save your work now."), and the
    laptop shuts down at the end. Each box closes by itself when the next warning is due (this checks that the message
-   timeout works without waiting for an answer). Repeat, and give 15 minutes of extra time after the 5-minute
-   warning: the local log says "Cancelled the pending shutdown", and warnings start again for the new end.
+   timeout works without waiting for an answer). Only the agent's boxes appear, never Windows' own "You're about to
+   be signed out" notice: the agent sends the shutdown itself at the end. Repeat, and give 15 minutes of extra time
+   after the 5-minute warning: the local log says "Cancelled the pending shutdown", and warnings start again for the
+   new end. (The box already on screen stays until its own timeout.) Also press **Block** and then **Unblock** within
+   the countdown: the laptop stays on.
 2. **Block and a message (online).** Press **Block**: within about a minute the countdown message shows, and the
    laptop shuts down after the countdown (`grace_seconds`). Unblock, start it again, and queue a message: it shows
    once for `Child`, the local log says "Message <id> from the hub: shown", and the command is acknowledged (it
    doesn't show again at the next check-ins). Queue another while nobody is signed in: it is acknowledged as not shown.
-3. **`shutdown /a` doesn't stop it.** During a countdown, as `Child` in a Command Prompt: `shutdown /a`. The agent
-   shuts down again about 30 seconds after the time it should have, and the local log says "(attempt 2)". The laptop
-   is off within about a minute of the planned time.
+3. **`shutdown /a` doesn't stop it.** During a countdown, as `Child` in a Command Prompt: `shutdown /a`. It answers
+   that no shutdown is in progress (the agent hasn't scheduled one: it sends the shutdown itself when the countdown
+   ends), and the laptop goes off on time.
 4. **Offline: switched on outside allowed hours.** Turn Wi-Fi off at the laptop (and unplug the cable, if one is in).
    Set the schedule so that now isn't allowed (the agent only learns this while online, so set it first and wait for
    a check-in, then go offline). Then:

@@ -17,13 +17,15 @@ internal delegate void ReportEvent(string type, string message);
 /// Warnings and shutdowns, as the hub does them today over SSH (<c>monitor._allowed</c> and <c>_not_allowed</c>, and
 /// <c>state.EnforcementSession</c>), so the child sees the same thing whichever enforces (docs/decisions/0004).
 /// <list type="bullet">
-/// <item>Warnings at the minutes in <c>warnings</c> before the end of the allowed time, each once per deadline. The
-/// first schedules Windows' shutdown for the deadline.</item>
-/// <item>If the deadline moves (extra time, unblocked, a new plan), that shutdown is cancelled and warnings start again
-/// for the new deadline.</item>
+/// <item>Warnings at the minutes in <c>warnings</c> before the end of the allowed time, each once per deadline.</item>
 /// <item>Switched on or resumed outside the allowed time: a <c>grace_seconds</c> countdown, then shutdown.</item>
-/// <item>Windows' pending shutdown isn't relied on, as a standard user may cancel it (<c>shutdown /a</c>): if the PC
-/// is still on <see cref="RetryAfterShutdown"/> after it should have shut down, it is shut down again at once, and
+/// <item>The agent does the timing itself (decided at the #17 laptop tests): Windows' shutdown is never scheduled in
+/// advance, as Windows then shows its own "you're about to be signed out" notices on top of the agent's, and a
+/// standard user can cancel it (<c>shutdown /a</c>). When the deadline or the countdown is reached, the shutdown is
+/// sent with no delay.</item>
+/// <item>If the deadline moves (extra time, unblocked, a new plan) before then, the shutdown is called off and
+/// warnings start again for the new deadline.</item>
+/// <item>If the PC is still on <see cref="RetryAfterShutdown"/> after a shutdown was sent, it is sent again, and
 /// attempts are counted.</item>
 /// <item>Failures are retried every <see cref="RetryAfterFailure"/> and reported on the first and every tenth.</item>
 /// </list>
@@ -32,8 +34,8 @@ internal delegate void ReportEvent(string type, string message);
 internal sealed partial class Enforcer(IPower power, IMessenger messenger, ReportEvent report, ILogger logger)
 {
     /// <summary>
-    /// How long Windows is given to shut down before the agent tries again. The hub waits 45 or 90 seconds because it
-    /// works over SSH; the agent is on the PC.
+    /// How long Windows is given to shut down before the agent sends the shutdown again. The hub waits 45 or 90 seconds
+    /// because it works over SSH; the agent is on the PC.
     /// </summary>
     public static readonly TimeSpan RetryAfterShutdown = TimeSpan.FromSeconds(30);
 
@@ -53,7 +55,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// <summary>Shutdowns sent since the PC was switched on.</summary>
     public int Attempts { get; private set; }
 
-    /// <summary>Whether a shutdown the agent asked for is pending.</summary>
+    /// <summary>Whether the agent means to shut the PC down: warned of, counting down, or sent.</summary>
     public bool ShutdownPending => _pending is not null;
 
     /// <summary>The PC was switched on, woke up, or the agent started: start again from nothing.</summary>
@@ -85,7 +87,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
         if (!settings.Enabled)
         {
-            CancelPending(now, "enforcement is paused");
+            CallOff("enforcement is paused");
         }
         else if (verdict.Allowed)
         {
@@ -99,12 +101,11 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
     private void Allowed(DateTimeOffset now, DateTimeOffset? deadline, EnforcementSettings settings, Func<DateTimeOffset, string> clock)
     {
-        // The rules changed (extra time, unblocked, a new plan): cancel the old shutdown first. A countdown (no deadline
-        // of its own) is always out of date once the PC is allowed, even when the new deadline is "none within a week".
-        if (_pending is { } p && (p.Deadline is null || p.Deadline != deadline)
-            && !CancelPending(now, deadline is { } d ? $"now allowed until {clock(d)}" : "now allowed"))
+        // The rules changed (extra time, unblocked, a new plan): call the old shutdown off. A countdown (no deadline of
+        // its own) is always out of date once the PC is allowed, even when the new deadline is "none within a week".
+        if (_pending is { } p && (p.Deadline is null || p.Deadline != deadline))
         {
-            return;
+            CallOff(deadline is { } d ? $"now allowed until {clock(d)}" : "now allowed");
         }
 
         if (deadline is not { } end)
@@ -121,14 +122,6 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
             return;
         }
 
-        var at = clock(end);
-        if (power.Shutdown((int)secondsLeft, $"PC Monitor: the allowed time ends at {at}.") is { } failed)
-        {
-            Failed(now, $"Couldn't send warning, will retry: {failed}");
-            return;
-        }
-
-        // Marked sent only once the shutdown really is scheduled; after a failure the next try sends it.
         if (!_warned.TryGetValue(end, out var warned))
         {
             _warned[end] = warned = [];
@@ -136,11 +129,10 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
         warned.UnionWith(covered);
         _warnedThisSession = true;
-        _pending = new Pending(end, end, Reason.OutsideHours);
-        _holdUntil = end + RetryAfterShutdown;
-        _failStreak = 0;
+        _pending = new Pending(end, end, Reason.OutsideHours, Sent: false); // sent when the deadline comes
 
         // The box closes when the next warning is due, or at the deadline, so old warnings don't pile up.
+        var at = clock(end);
         var next = thresholds.Where(w => w * 60 < secondsLeft).DefaultIfEmpty(0).Max();
         Show($"This PC will shut down in {Minutes(secondsLeft)} (at {at}). Save your work now.", TimeSpan.FromSeconds(secondsLeft - (next * 60)));
         report("warning", $"{Minutes(secondsLeft)} warning sent (shutdown at {at})");
@@ -148,71 +140,93 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
     private void NotAllowed(DateTimeOffset now, Reason reason, EnforcementSettings settings)
     {
-        var seconds = CountdownDue(reason) ? Math.Max(0, settings.GraceSeconds) : 0;
-        if (ShouldWait(reason, now))
+        if (_pending is { } p && p.Reason == reason)
         {
-            return;
+            if (!p.Sent)
+            {
+                if (now >= p.At)
+                {
+                    Send(now, p); // the deadline or the countdown has been reached
+                }
+
+                return;
+            }
+
+            if (now < _holdUntil)
+            {
+                return; // Windows is shutting down
+            }
         }
 
+        var seconds = CountdownDue(reason) ? Math.Max(0, settings.GraceSeconds) : 0;
         var why = reason switch
         {
             Reason.Blocked => "This PC is blocked right now.",
             Reason.ClockWrong => "This PC's clock looks wrong, so PC Monitor can't tell the time until the PC reaches the hub.",
             _ => "It's outside the allowed hours.",
         };
-        var label = reason switch
+        var pending = new Pending(null, now.AddSeconds(seconds), reason, Sent: false);
+        if (seconds == 0 && !Send(now, pending))
         {
-            Reason.Blocked => "blocked",
-            Reason.ClockWrong => "the PC's clock looked wrong",
-            _ => "outside allowed hours",
-        };
-        if (power.Shutdown(seconds, $"PC Monitor: {label}.") is { } failed)
-        {
-            Failed(now, $"Shutdown command failed, retrying: {failed}");
-            return;
+            return; // retried; only a shutdown that was really sent counts
         }
 
-        // Only a shutdown that was really sent counts. After a failure the next try sends it.
-        _pending = new Pending(null, now.AddSeconds(seconds), reason);
-        _holdUntil = now.AddSeconds(seconds) + RetryAfterShutdown;
+        if (seconds > 0)
+        {
+            _pending = pending;
+        }
+
         Attempts++;
         _blockSent |= reason == Reason.Blocked;
-        _failStreak = 0;
-
         Show(seconds > 0 ? $"{why} Shutting down in {seconds} seconds. Save your work." : $"{why} Shutting down now.",
-            TimeSpan.FromSeconds(Math.Max(seconds, 30)));
+            TimeSpan.FromSeconds(seconds > 0 ? seconds : 30));
         var when = seconds > 0 ? $"in {seconds}s" : "immediately";
         var extra = Attempts > 1 ? $" (attempt {Attempts})" : "";
-        report("shutdown_sent", $"Shutdown sent {when}, {label}{extra}");
+        report("shutdown_sent", $"Shutdown sent {when}, {Label(reason)}{extra}");
     }
+
+    /// <summary>Sends the shutdown, with no delay. Returns whether it was sent; a failure is retried.</summary>
+    private bool Send(DateTimeOffset now, Pending pending)
+    {
+        if (power.Shutdown($"PC Monitor: {Label(pending.Reason)}.") is { } failed)
+        {
+            Failed(now, $"Shutdown command failed, retrying: {failed}");
+            return false;
+        }
+
+        _pending = pending with { Sent = true };
+        _holdUntil = now + RetryAfterShutdown;
+        _failStreak = 0;
+        LogSent(logger, Label(pending.Reason));
+        return true;
+    }
+
+    private static string Label(Reason reason) => reason switch
+    {
+        Reason.Blocked => "blocked",
+        Reason.ClockWrong => "the PC's clock looked wrong",
+        _ => "outside allowed hours",
+    };
 
     /// <summary>Should the next shutdown give the usual countdown rather than happen at once?</summary>
     private bool CountdownDue(Reason reason) =>
         reason == Reason.Blocked ? !_blockSent : Attempts == 0 && !_warnedThisSession;
 
-    /// <summary>Is a shutdown for this same reason already on its way? Then leave it alone until its time is up.</summary>
-    private bool ShouldWait(Reason reason, DateTimeOffset now) =>
-        now < _holdUntil && (_pending is null || _pending.Reason == reason);
-
-    /// <summary>Cancels the shutdown the agent scheduled. Returns true once nothing is pending.</summary>
-    private bool CancelPending(DateTimeOffset now, string why)
+    /// <summary>
+    /// Calls off the shutdown the agent meant to send (nothing is scheduled in Windows). Once one has been sent, Windows
+    /// is already shutting down and it is too late; the record is dropped all the same.
+    /// </summary>
+    private void CallOff(string why)
     {
         if (_pending is null)
         {
-            return true;
-        }
-
-        if (power.Cancel() is { } failed)
-        {
-            Failed(now, $"Couldn't cancel the pending shutdown, will keep trying: {failed}");
-            return false;
+            return;
         }
 
         _pending = null;
         _holdUntil = DateTimeOffset.MinValue;
         _failStreak = 0;
         LogCancelled(logger, why);
-        return true;
     }
 
     /// <summary>Only the first failure in a row, and every tenth after, is reported, as the hub does.</summary>
@@ -240,11 +254,17 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         return m == 1 ? "1 minute" : $"{m} minutes";
     }
 
-    /// <summary>A shutdown the agent scheduled: for a deadline (after warnings), or for not being allowed (null).</summary>
-    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason);
+    /// <summary>
+    /// A shutdown the agent means to send at <paramref name="At"/>: for a deadline it warned of, or (no deadline) at the
+    /// end of a countdown. <paramref name="Sent"/> once it really was.
+    /// </summary>
+    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent);
 
     [LoggerMessage(41, LogLevel.Information, "Cancelled the pending shutdown: {Why}")]
     private static partial void LogCancelled(ILogger logger, string why);
+
+    [LoggerMessage(52, LogLevel.Information, "Shutdown sent: {Label}")]
+    private static partial void LogSent(ILogger logger, string label);
 
     [LoggerMessage(42, LogLevel.Warning, "{Message}")]
     private static partial void LogFailed(ILogger logger, string message);

@@ -3,32 +3,20 @@ namespace PCMonitor.Agent.Tests;
 /// <summary>Records shutdowns instead of shutting anything down.</summary>
 internal sealed class FakePower : IPower
 {
-    public List<(int Seconds, string Reason)> Shutdowns { get; } = [];
-
-    public int Cancels { get; private set; }
+    /// <summary>The reason given with each shutdown sent.</summary>
+    public List<string> Shutdowns { get; } = [];
 
     /// <summary>Why the next calls fail, or null for success.</summary>
     public string? Failure { get; set; }
 
-    public string? Shutdown(int seconds, string reason)
+    public string? Shutdown(string reason)
     {
         if (Failure is not null)
         {
             return Failure;
         }
 
-        Shutdowns.Add((seconds, reason));
-        return null;
-    }
-
-    public string? Cancel()
-    {
-        if (Failure is not null)
-        {
-            return Failure;
-        }
-
-        Cancels++;
+        Shutdowns.Add(reason);
         return null;
     }
 }

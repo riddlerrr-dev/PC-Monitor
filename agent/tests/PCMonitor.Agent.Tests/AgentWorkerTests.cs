@@ -466,6 +466,9 @@ public sealed class AgentWorkerTests : IDisposable
 
     private List<string> EventTypes => _hub.Events.Select(e => e.Type).ToList();
 
+    /// <summary>Countdowns shown (the shutdown itself is sent when one runs out).</summary>
+    private int Countdowns => _screen.Shown.Count(m => m.Text.Contains("Shutting down in", StringComparison.Ordinal));
+
     /// <summary>Steps for a while, as the service loop would, moving time on by each wait.</summary>
     private async Task RunFor(AgentWorker worker, TimeSpan span)
     {
@@ -501,7 +504,7 @@ public sealed class AgentWorkerTests : IDisposable
 
         Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes);
         Assert.Equal("PC turned on while blocked (17:00)", _hub.Events[0].Message);
-        Assert.Equal(60, Assert.Single(_power.Shutdowns).Seconds);
+        Assert.Equal(1, Countdowns);
         Assert.Contains(_screen.Shown, m => m.Text.Contains("blocked", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -516,7 +519,7 @@ public sealed class AgentWorkerTests : IDisposable
 
         await worker.StepAsync(CancellationToken.None);
 
-        Assert.Single(_power.Shutdowns);
+        Assert.Equal(1, Countdowns);
         Assert.Empty(_hub.Events);
         var waiting = Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events;
         Assert.Equal(["power_on_outside", "shutdown_sent"], waiting.Select(e => e.Type));
@@ -544,7 +547,7 @@ public sealed class AgentWorkerTests : IDisposable
 
         Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
         Assert.Equal("PC turned on or woke from sleep outside allowed hours (23:00)", _hub.Events[1].Message);
-        Assert.Single(_power.Shutdowns);
+        Assert.Equal(1, Countdowns);
     }
 
     [Fact]
@@ -557,7 +560,7 @@ public sealed class AgentWorkerTests : IDisposable
 
         Assert.DoesNotContain(_hub.Events, e => e.Type.StartsWith("power_on", StringComparison.Ordinal));
         Assert.Contains("The agent restarted while the PC was on", _log.All, StringComparison.Ordinal);
-        Assert.Single(_power.Shutdowns); // blocked: the countdown, as normal
+        Assert.Equal(1, Countdowns); // blocked: the countdown, as normal
     }
 
     [Fact]
@@ -581,6 +584,28 @@ public sealed class AgentWorkerTests : IDisposable
         Assert.Equal(["power_on_outside"], EventTypes);
     }
 
+    [Fact]
+    public async Task ASlowHubCantHoldThePassBeyondItsTimeLimit()
+    {
+        // Events wait offline, then the hub is slow: each batch takes 25 seconds to answer.
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        var queue = EventQueue.Load(Store, _log, out _);
+        for (var i = 0; i < 1000; i++)
+        {
+            queue.Add("warning", Start, $"event {i}");
+        }
+
+        _hub.OnEvents = events =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(25));
+            return new EventsReply(HubStatus.Ok, null, events.Select(e => new EventResult { Id = e.Id, Status = "stored" }).ToList());
+        };
+        await Worker().StepAsync(CancellationToken.None);
+
+        Assert.Equal(3, _hub.EventCalls); // started at 0, 25 and 50 seconds; none after AgentWorker.HubTimePerPass
+        Assert.True(Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events.Count > 0); // the rest wait
+    }
+
     // ---------- the clock ----------
 
     [Fact]
@@ -596,7 +621,7 @@ public sealed class AgentWorkerTests : IDisposable
 
         await Worker().StepAsync(CancellationToken.None);
 
-        Assert.Single(_power.Shutdowns);
+        Assert.Equal(1, Countdowns);
         var waiting = Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events;
         Assert.Equal(["clock_wrong", "power_on_outside", "shutdown_sent"], waiting.Select(e => e.Type));
         Assert.Equal("PC turned on, but its clock looked wrong", waiting[1].Message);
@@ -614,11 +639,11 @@ public sealed class AgentWorkerTests : IDisposable
         var worker = Worker();
 
         await RunFor(worker, AgentWorker.WaitForHub - TimeSpan.FromSeconds(10));
-        Assert.Empty(_power.Shutdowns);
+        Assert.Equal(0, Countdowns);
         Assert.Contains("waiting up to 3 minutes for the hub's time", _log.All, StringComparison.Ordinal);
 
         await RunFor(worker, TimeSpan.FromSeconds(20));
-        Assert.Single(_power.Shutdowns);
+        Assert.Equal(1, Countdowns);
     }
 
     [Fact]

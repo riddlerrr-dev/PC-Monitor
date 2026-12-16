@@ -90,30 +90,59 @@ shutdown the agent scheduled is cancelled. Offline, the last saved value stays i
 ### Warnings and shutdown
 
 A port of `monitor.py` (`_allowed`, `_not_allowed`) and `EnforcementSession`, with the same wordings, run every 2
-seconds:
+seconds, except that **the agent does the timing itself** (below):
 
 - Warnings at the minutes in `warnings` before the deadline, each once per deadline, with the time in the hub's zone.
-  The first warning schedules Windows' shutdown for the deadline (`InitiateShutdownW`: a full shutdown with power off,
-  forcing other sessions and apps, a planned reason; never Fast Startup).
-- **The deadline moves** (extra time, unblocked, a new plan): the shutdown the agent scheduled is cancelled
-  (`AbortSystemShutdownW`), and warnings start again for the new deadline.
+- **The deadline moves** (extra time, unblocked, a new plan): the shutdown is called off, and warnings start again for
+  the new deadline. A countdown is always called off once the PC is allowed, including when the new deadline is more
+  than a week away. (The test laptop found that case: a countdown and "no end within a week" both had no deadline,
+  compared equal, and the PC shut down after an Unblock.)
 - **A new session** starts at service start and at every resume (sleep and Fast Startup). It reports `power_on` or
   `power_on_outside`. Outside allowed time, blocked, or with the clock set back, the `grace_seconds` countdown is
   shown, then the shutdown.
 - **A service restart isn't a power-on.** After an upgrade or a crash recovery the service starts in the middle of a
   session. If Windows has been up for 5 minutes or more, the agent logs "restarted" and reports no power-on event.
   Enforcement is as normal.
-- **Windows' pending shutdown isn't relied on.** A standard user can cancel it with `shutdown /a`. If the PC is still on
-  30 seconds after it should have shut down, the agent shuts it down again at once and counts the attempts. So
-  cancelling buys about a minute at most. (The hub waits 45 or 90 seconds because it works over SSH; the agent is
-  local.) "Already shutting down" counts as success. Failures are retried at most every 10 seconds and reported as
-  `shutdown_failed` on the first and every 10th.
+- **The shutdown** is `InitiateShutdownW`: a full shutdown with power off, forcing other sessions and apps, a planned
+  reason, never Fast Startup. If the PC is still on 30 seconds after it was sent, it is sent again and the attempts
+  are counted. (The hub waits 45 or 90 seconds because it works over SSH; the agent is local.) "Already shutting down"
+  counts as success. Failures are retried at most every 10 seconds and reported as `shutdown_failed` on the first and
+  every 10th.
 - **Messages** go to the session at the screen (`SessionPicker`, `WTSSendMessageW` without waiting). Each box has a
   timeout so old ones don't pile up: a warning closes when the next is due (or at the deadline), a countdown at the
-  shutdown, a hub message after 30 minutes. *Whether the timeout closes a box when the call doesn't wait is checked on
-  the test laptop (below).*
+  shutdown, a hub message after 30 minutes. A box can't be closed early, so a warning stays up after extra time
+  until its own timeout.
 - It applies to the whole PC, whoever is signed in, a parent included. With nobody signed in, nothing is shown and the
   shutdown still happens.
+
+**The agent does the timing; Windows' shutdown is never scheduled ahead** (decided with Alex at the laptop tests).
+The first build did as the hub does: each warning scheduled Windows' shutdown for the deadline, and the countdown
+gave Windows a 60-second grace period. On the laptop, Windows then showed its own "You're about to be signed out"
+notices on top of the agent's boxes, at times of its choosing, so the child got two notices that didn't match. Now
+warnings and the countdown are only the agent's boxes, and the shutdown is sent with no delay when the deadline or
+the countdown's end is reached. That also leaves nothing for `shutdown /a` to cancel (on the first build `Child`
+cancelled it, and the agent's retry shut the PC down 31 seconds after the planned time).
+
+Options considered: keeping both (two notices); scheduling Windows' shutdown as a fallback a minute after the deadline
+(Windows' notice still shows in that last minute). What's lost is the fallback if the agent isn't running at the
+deadline. A standard user can't stop or change the service (0003), Windows restarts it if it crashes, and the
+watchdog below covers a loop that is stuck without crashing.
+
+### The loop watchdog
+
+Everything the agent enforces happens in its one main loop. Every call it makes has a time limit, but a loop stuck
+for some unexpected reason (a deadlock, say) would mean no enforcement at all, now that Windows has no shutdown of its
+own scheduled. So a watchdog thread checks every 15 seconds that the loop is coming round. Before each pass and before
+each wait the loop says by when it will be back. If it is more than **2 minutes** late, the watchdog logs it (event log
+and local log) and ends the process with `Environment.FailFast`. Windows counts that as a failure, so the service's
+recovery actions restart it 5 seconds later (0003).
+
+- The watchdog's clock is `QueryUnbiasedInterruptTime`, which doesn't count sleep or hibernation. With
+  `GetTickCount64` every wake from sleep would look like a stall.
+- A long wait the loop asked for (the 3-minute lockdown retry) isn't a stall.
+- So that a slow hub can't hold a pass near the limit, a pass starts no new call to the hub after 60 seconds: further
+  event batches and acknowledgements wait for the next pass. Each call is limited to 20 seconds.
+- A restart after a stall is logged as "restarted" (Windows has been up for more than 5 minutes), not a power-on.
 
 ### Messages from the hub
 
@@ -177,6 +206,17 @@ or commands.
 
 ## Checked on the test laptop
 
-*To be filled in from the #17 laptop tests before merging:* the counter across sleep, Fast Startup and a full shutdown;
-a BIOS set-back across a Fast Startup shutdown; whether the `WTSSendMessageW` timeout closes the box when the call
-doesn't wait; plain Safe Mode; and Windows Home.
+Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
+
+- **The message timeout works without waiting.** With `bWait` false, the 15-minute warning box closed by itself when
+  the 5-minute one was due, without anyone clicking OK.
+- **`shutdown /a` as `Child`** cancelled the first build's 60-second Windows shutdown (event 1075, "aborted by
+  Child"); the agent sent it again 31 seconds after the planned time and the PC went off. With the agent doing the
+  timing there is nothing pending to cancel.
+- **Unblock during a countdown** didn't cancel it on the first build (the bug above); fixed and checked again: the
+  log says "Cancelled the pending shutdown: now allowed", and the PC stays on.
+- **Windows' own notices** ("You're about to be signed out") showed on top of the agent's warnings, which led to the
+  agent doing the timing.
+
+*Still to check:* the counter across sleep, Fast Startup and a full shutdown; a BIOS set-back across a Fast Startup
+shutdown; plain Safe Mode; and Windows Home.
