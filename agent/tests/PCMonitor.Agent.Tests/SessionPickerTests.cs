@@ -62,4 +62,31 @@ public class SessionPickerTests
         var odd = new SessionInfo(1, SessionState.Active, "  ");
         Assert.Null(SessionPicker.AtScreen([Services, odd], consoleSessionId: 1));
     }
+
+    [Theory]
+    [InlineData(false, "1:Child")]
+    [InlineData(true, null)]
+    public void WhoIsAtScreenLeavesOutALockedScreen(bool locked, string? expected)
+    {
+        var api = new FakeSessionApi([Services, new SessionInfo(1, SessionState.Active, "Child")], console: 1, locked);
+        Assert.Equal(expected, new ScreenMessenger(api, new CapturedLog()).WhoIsAtScreen());
+    }
+
+    [Fact]
+    public void WhoIsAtScreenIsNobodyAtTheSignInScreen()
+    {
+        var api = new FakeSessionApi([Services, new SessionInfo(1, SessionState.Connected, "")], console: 1, locked: false);
+        Assert.Null(new ScreenMessenger(api, new CapturedLog()).WhoIsAtScreen());
+    }
+
+    private sealed class FakeSessionApi(IReadOnlyList<SessionInfo> sessions, uint console, bool locked) : ISessionApi
+    {
+        public uint ConsoleSessionId() => console;
+
+        public IReadOnlyList<SessionInfo> ListSessions() => sessions;
+
+        public bool IsLocked(uint sessionId) => locked;
+
+        public int SendMessage(uint sessionId, string title, string message, int timeoutSeconds) => 0;
+    }
 }

@@ -37,6 +37,11 @@ internal sealed class FakeScreen : IMessenger
 
         return Result;
     }
+
+    /// <summary>Who is at the screen, signed in and unlocked; null for nobody (or locked).</summary>
+    public string? Person { get; set; } = "1:Child";
+
+    public string? WhoIsAtScreen() => Result == MessageResult.NobodyThere ? null : Person;
 }
 
 internal sealed class FakeNetwork : INetworkStatus

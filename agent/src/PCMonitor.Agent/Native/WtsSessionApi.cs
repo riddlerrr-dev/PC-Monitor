@@ -53,6 +53,26 @@ internal sealed class WtsSessionApi : ISessionApi
         return sent ? 0 : Marshal.GetLastPInvokeError();
     }
 
+    public bool IsLocked(uint sessionId)
+    {
+        if (!NativeMethods.WTSQuerySessionInformationW(
+                CurrentServer, sessionId, NativeMethods.WtsSessionInfoEx, out var buffer, out var bytes))
+        {
+            return false; // unknown: treated as unlocked, as before this was asked
+        }
+
+        try
+        {
+            return bytes >= NativeMethods.WtsInfoExSessionFlagsOffset + sizeof(int)
+                && Marshal.ReadInt32(buffer) == 1 // Level 1
+                && Marshal.ReadInt32(buffer, NativeMethods.WtsInfoExSessionFlagsOffset) == NativeMethods.WtsSessionStateLock;
+        }
+        finally
+        {
+            NativeMethods.WTSFreeMemory(buffer);
+        }
+    }
+
     private static string UserName(uint sessionId)
     {
         if (!NativeMethods.WTSQuerySessionInformationW(

@@ -581,9 +581,20 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
     memory".
 12. **The log after a day.** `Select-String -Path C:\ProgramData\PCMonitor\logs\agent.log -Pattern 'plan'` has
     "Got a plan" once and "The plan changed: …" only when a setting was changed, not a line every 30 seconds.
-13. **Windows Home.** Switch to the Home install ([Two Windows](#two-windows-pro-and-home)), pair it instead of the
-    Pro one, and repeat checks 1 and 2: the warnings, the countdown and a message show for `Child`, and the shutdown
-    happens.
+13. **Signing in or unlocking during a countdown or the warnings.** Each box that is due is shown again to whoever
+    comes to the screen, with the time left:
+    - Make now outside allowed hours and switch the laptop on. Nothing shows at the sign-in screen. Sign in as `Child`
+      about 20 seconds into the countdown: the box appears with the seconds left ("Shutting down in 40 seconds"), and
+      the laptop goes off on time.
+    - The same, but sign in with under 30 seconds left: the box says 30 seconds, the local log says "put it back to
+      …", and the laptop goes off about 30 seconds after signing in, not before.
+    - Press Block, lock the screen (Windows key + L) at once, and unlock it again about 20 seconds later: the box
+      shows again with the seconds left. Unblock.
+    - With a warning showing, lock the screen and unlock it a minute later: the box shows again with the minutes left
+      until the same end time, and the test hub gets no new warning event.
+14. **Windows Home.** Switch to the Home install ([Two Windows](#two-windows-pro-and-home)), pair it instead of the
+    Pro one, and repeat checks 1, 2 and 13: the warnings, the countdown and a message show for `Child`, and the
+    shutdown happens.
 
 ### Remove
 

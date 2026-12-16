@@ -118,6 +118,12 @@ seconds, except that **the agent does the timing itself** (below):
   until its own timeout.
 - It applies to the whole PC, whoever is signed in, a parent included. With nobody signed in, nothing is shown and the
   shutdown still happens.
+- **Signing in or unlocking during a countdown or the warnings** shows the box again, with the time left, as it was
+  shown to nobody (the sign-in screen) or to a locked screen. The agent asks every pass who is at the screen, signed in
+  and unlocked (`WTSSessionInfoEx`; polling, not session-change notifications, keeps it in the one loop and testable).
+  With under 30 seconds left, the shutdown is put back to give them 30 seconds to save, once per shutdown, so locking
+  and unlocking can't keep putting it off; at most 30 seconds are gained. (Asked for by Alex after the test laptop
+  showed a child signing in during the countdown had no warning at all. The hub over SSH has the same gap.)
 
 **The agent does the timing; Windows' shutdown is never scheduled ahead** (decided with Alex at the laptop tests).
 The first build did as the hub does: each warning scheduled Windows' shutdown for the deadline, and the countdown
@@ -224,7 +230,10 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   agent doing the timing. On that build, Block and then Unblock showed only the agent's countdown, and Windows logged
   no shutdown request (no event 1074).
 - **Block again after an Unblock** shut the PC down at once on that build (the countdown called off still counted);
-  fixed so it gets its countdown again.
+  fixed so it gets its countdown again; checked on the next build (the second Block got its 60 seconds).
+- **Offline, Wi-Fi off:** the 15, 5 and 1 minute warnings and the shutdown at the end of the allowed time; then
+  switched on outside the hours from a full shutdown and from a Fast Startup shutdown: the countdown, then shutdown.
+  At switch-on the countdown was shown to nobody (the sign-in screen), which led to showing it again on sign-in.
 
 *Still to check:* the counter across sleep, Fast Startup and a full shutdown; a BIOS set-back across a Fast Startup
 shutdown; plain Safe Mode; and Windows Home.

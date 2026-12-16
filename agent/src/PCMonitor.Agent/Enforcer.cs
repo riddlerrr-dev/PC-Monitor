@@ -28,6 +28,9 @@ internal delegate void ReportEvent(string type, string message);
 /// <item>If the PC is still on <see cref="RetryAfterShutdown"/> after a shutdown was sent, it is sent again, and
 /// attempts are counted.</item>
 /// <item>Failures are retried every <see cref="RetryAfterFailure"/> and reported on the first and every tenth.</item>
+/// <item>Someone who signs in or unlocks during a countdown or a warning period gets the box again, with the time
+/// left. If that is under <see cref="MinimumNotice"/>, the shutdown is put back to give them that long, once per
+/// shutdown, so locking and unlocking can't keep putting it off.</item>
 /// </list>
 /// It applies to the whole PC, whoever is signed in.
 /// </summary>
@@ -41,6 +44,9 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
     public static readonly TimeSpan RetryAfterFailure = TimeSpan.FromSeconds(10);
 
+    /// <summary>The least time to save work that someone signing in during a countdown or warning gets.</summary>
+    public static readonly TimeSpan MinimumNotice = TimeSpan.FromSeconds(30);
+
     /// <summary>A message the hub sent closes itself after this long.</summary>
     public static readonly TimeSpan MessageTimeout = TimeSpan.FromMinutes(30);
 
@@ -51,6 +57,8 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     private bool _warnedThisSession;
     private bool _blockSent;
     private int _failStreak;
+    private string? _atScreen;
+    private bool _shownThisStep;
 
     /// <summary>Shutdowns sent since the PC was switched on.</summary>
     public int Attempts { get; private set; }
@@ -68,6 +76,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         _warnedThisSession = false;
         _blockSent = false;
         _failStreak = 0;
+        _atScreen = null;
         Attempts = 0;
     }
 
@@ -85,6 +94,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
             return;
         }
 
+        _shownThisStep = false;
         if (!settings.Enabled)
         {
             CallOff("enforcement is paused");
@@ -97,6 +107,8 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         {
             NotAllowed(now, verdict.Reason, settings);
         }
+
+        NoticeWhoIsAtScreen(now, settings, clock);
     }
 
     private void Allowed(DateTimeOffset now, DateTimeOffset? deadline, EnforcementSettings settings, Func<DateTimeOffset, string> clock)
@@ -129,7 +141,8 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
         warned.UnionWith(covered);
         _warnedThisSession = true;
-        _pending = new Pending(end, end, Reason.OutsideHours, Sent: false); // sent when the deadline comes
+        // Sent when the deadline comes (or later, if it was put back for someone who signed in at the last moment).
+        _pending = _pending is { } same && same.Deadline == end ? same : new Pending(end, end, Reason.OutsideHours, Sent: false);
 
         // The box closes when the next warning is due, or at the deadline, so old warnings don't pile up.
         var at = clock(end);
@@ -159,12 +172,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         }
 
         var seconds = CountdownDue(reason) ? Math.Max(0, settings.GraceSeconds) : 0;
-        var why = reason switch
-        {
-            Reason.Blocked => "This PC is blocked right now.",
-            Reason.ClockWrong => "This PC's clock looks wrong, so PC Monitor can't tell the time until the PC reaches the hub.",
-            _ => "It's outside the allowed hours.",
-        };
+        var why = Why(reason);
         var pending = new Pending(null, now.AddSeconds(seconds), reason, Sent: false);
         if (seconds == 0 && !Send(now, pending))
         {
@@ -200,6 +208,52 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         LogSent(logger, Label(pending.Reason));
         return true;
     }
+
+    /// <summary>
+    /// Someone who signs in or unlocks while a shutdown is still to come (a countdown, or a deadline they were warned of)
+    /// gets the box again with the time left, as they can't have seen it: it was shown to nobody, or to a locked screen.
+    /// </summary>
+    private void NoticeWhoIsAtScreen(DateTimeOffset now, EnforcementSettings settings, Func<DateTimeOffset, string> clock)
+    {
+        var person = messenger.WhoIsAtScreen();
+        var arrived = person is not null && person != _atScreen;
+        _atScreen = person;
+        if (!arrived || _shownThisStep || _pending is not { Sent: false } p)
+        {
+            return;
+        }
+
+        var left = (p.At - now).TotalSeconds;
+        if (left < MinimumNotice.TotalSeconds && !p.PutBack)
+        {
+            _pending = p = p with { At = now + MinimumNotice, PutBack = true };
+            left = MinimumNotice.TotalSeconds;
+            LogPutBack(logger, clock(p.At));
+        }
+
+        if (left < 1)
+        {
+            return; // it is sent this pass or the next
+        }
+
+        if (p.Deadline is null)
+        {
+            Show($"{Why(p.Reason)} Shutting down in {(int)Math.Ceiling(left)} seconds. Save your work.", TimeSpan.FromSeconds(left));
+            return;
+        }
+
+        // As a warning: the box closes when the next warning is due, or at the deadline.
+        var next = settings.Warnings.Where(w => w > 0 && w * 60 < left).DefaultIfEmpty(0).Max();
+        var inTime = left < 90 ? $"{(int)Math.Ceiling(left)} seconds" : Minutes(left);
+        Show($"This PC will shut down in {inTime} (at {clock(p.At)}). Save your work now.", TimeSpan.FromSeconds(left - (next * 60)));
+    }
+
+    private static string Why(Reason reason) => reason switch
+    {
+        Reason.Blocked => "This PC is blocked right now.",
+        Reason.ClockWrong => "This PC's clock looks wrong, so PC Monitor can't tell the time until the PC reaches the hub.",
+        _ => "It's outside the allowed hours.",
+    };
 
     private static string Label(Reason reason) => reason switch
     {
@@ -253,6 +307,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     private void Show(string text, TimeSpan timeout)
     {
         var result = messenger.Show(text, timeout < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : timeout);
+        _shownThisStep = true;
         LogShown(logger, text, result);
     }
 
@@ -265,12 +320,16 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
     /// <summary>
     /// A shutdown the agent means to send at <paramref name="At"/>: for a deadline it warned of, or (no deadline) at the
-    /// end of a countdown. <paramref name="Sent"/> once it really was.
+    /// end of a countdown. <paramref name="Sent"/> once it really was. <paramref name="PutBack"/> once it was put back
+    /// for someone who signed in at the last moment.
     /// </summary>
-    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent);
+    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent, bool PutBack = false);
 
     [LoggerMessage(41, LogLevel.Information, "Cancelled the pending shutdown: {Why}")]
     private static partial void LogCancelled(ILogger logger, string why);
+
+    [LoggerMessage(54, LogLevel.Information, "Someone signed in or unlocked just before the shutdown: put it back to {At} to give them time to save")]
+    private static partial void LogPutBack(ILogger logger, string at);
 
     [LoggerMessage(52, LogLevel.Information, "Shutdown sent: {Label}")]
     private static partial void LogSent(ILogger logger, string label);

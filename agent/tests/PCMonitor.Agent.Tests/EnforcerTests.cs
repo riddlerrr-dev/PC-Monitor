@@ -105,6 +105,95 @@ public class EnforcerTests
     }
 
     [Fact]
+    public void SigningInDuringACountdownShowsTheTimeLeft()
+    {
+        // Found on the test laptop: switched on outside the hours, the countdown was shown to nobody (the sign-in
+        // screen), so whoever signed in during it had no warning.
+        var now = Deadline.AddHours(1);
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now);
+        Assert.Empty(_screen.Shown);
+
+        _screen.Result = MessageResult.Shown; // Child signs in
+        NotAllowed(now.AddSeconds(20));
+        NotAllowed(now.AddSeconds(22));
+
+        Assert.Equal([("It's outside the allowed hours. Shutting down in 40 seconds. Save your work.", TimeSpan.FromSeconds(40))], _screen.Shown);
+        NotAllowed(now.AddSeconds(58));
+        Assert.Empty(_power.Shutdowns);
+        NotAllowed(now.AddSeconds(60));
+        Assert.Single(_power.Shutdowns); // on time: there was enough left
+    }
+
+    [Fact]
+    public void SigningInAtTheLastMomentGetsThirtySecondsButOnlyOnce()
+    {
+        var now = Deadline.AddHours(1);
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now, Reason.Blocked);
+
+        _screen.Result = MessageResult.Shown;
+        NotAllowed(now.AddSeconds(55), Reason.Blocked);
+        Assert.Equal("This PC is blocked right now. Shutting down in 30 seconds. Save your work.", _screen.Shown[^1].Text);
+        Assert.Contains("put it back to 22:01", _log.All, StringComparison.Ordinal);
+        NotAllowed(now.AddSeconds(61), Reason.Blocked);
+        Assert.Empty(_power.Shutdowns);
+
+        // Locking and unlocking shows the box again, but doesn't put the shutdown off again.
+        _screen.Person = null;
+        NotAllowed(now.AddSeconds(70), Reason.Blocked);
+        _screen.Person = "1:Child";
+        NotAllowed(now.AddSeconds(72), Reason.Blocked);
+        Assert.Equal("This PC is blocked right now. Shutting down in 13 seconds. Save your work.", _screen.Shown[^1].Text);
+        NotAllowed(now.AddSeconds(85), Reason.Blocked);
+        Assert.Single(_power.Shutdowns);
+    }
+
+    [Fact]
+    public void UnlockingDuringTheWarningsShowsTheCurrentOne()
+    {
+        Allowed(Deadline.AddMinutes(-15));
+        _screen.Person = null; // locked
+        Allowed(Deadline.AddMinutes(-12));
+        _screen.Person = "1:Child"; // unlocked
+        Allowed(Deadline.AddMinutes(-10));
+        Allowed(Deadline.AddMinutes(-9));
+
+        Assert.Equal(2, _screen.Shown.Count);
+        Assert.Equal(("This PC will shut down in 10 minutes (at 21:00). Save your work now.", TimeSpan.FromMinutes(5)), _screen.Shown[1]);
+        Assert.Single(_events); // shown again, not a new warning
+        Assert.Equal(2, _screen.Shown.Count);
+    }
+
+    [Fact]
+    public void SigningInJustBeforeTheDeadlinePutsTheShutdownBack()
+    {
+        _screen.Result = MessageResult.NobodyThere; // warned, but nobody was there
+        for (var now = Deadline.AddMinutes(-16); now < Deadline.AddSeconds(-10); now = now.AddSeconds(2))
+        {
+            Allowed(now);
+        }
+
+        _screen.Result = MessageResult.Shown;
+        Allowed(Deadline.AddSeconds(-10));
+        Assert.Equal("This PC will shut down in 30 seconds (at 21:00). Save your work now.", _screen.Shown[^1].Text);
+        NotAllowed(Deadline.AddSeconds(2));
+        Assert.Empty(_power.Shutdowns);
+        NotAllowed(Deadline.AddSeconds(20));
+        Assert.Single(_power.Shutdowns);
+    }
+
+    [Fact]
+    public void SigningInWithNothingToComeShowsNothing()
+    {
+        _screen.Person = null;
+        Allowed(Deadline.AddHours(-3));
+        _screen.Person = "1:Child";
+        Allowed(Deadline.AddHours(-3).AddSeconds(2));
+        Assert.Empty(_screen.Shown);
+    }
+
+    [Fact]
     public void ExtraTimeCallsOffTheShutdownAndWarningsStartAgain()
     {
         Allowed(Deadline.AddMinutes(-15));

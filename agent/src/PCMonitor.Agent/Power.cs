@@ -61,6 +61,12 @@ internal interface IMessenger
 {
     /// <summary>Shows a message box, never waiting for it to be closed. It closes itself after <paramref name="timeout"/>.</summary>
     MessageResult Show(string text, TimeSpan timeout);
+
+    /// <summary>
+    /// Who is at the screen, signed in and unlocked, as a key that changes when someone else is; null if nobody is (no
+    /// session at the screen, nobody signed in, or locked). Asked every pass, to notice someone signing in or unlocking.
+    /// </summary>
+    string? WhoIsAtScreen();
 }
 
 /// <summary>
@@ -95,6 +101,19 @@ internal sealed partial class ScreenMessenger(ISessionApi sessions, ILogger logg
         {
             LogFailed(logger, $"Windows error {e.NativeErrorCode}");
             return MessageResult.Failed;
+        }
+    }
+
+    public string? WhoIsAtScreen()
+    {
+        try
+        {
+            var session = SessionPicker.AtScreen(sessions.ListSessions(), sessions.ConsoleSessionId());
+            return session is null || sessions.IsLocked(session.Id) ? null : $"{session.Id}:{session.UserName}";
+        }
+        catch (Win32Exception)
+        {
+            return null; // as if nobody: at worst, the box is shown again when Windows answers
         }
     }
 
