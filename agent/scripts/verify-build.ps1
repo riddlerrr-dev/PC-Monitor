@@ -8,7 +8,7 @@
         Administrators group or its members, SYSTEM or TrustedInstaller, and are owned by one of them;
       * the folder's SHA256SUMS has the SHA-256 given (the "build hash" from the CI run's summary);
       * every file in the folder is listed in SHA256SUMS with the right hash, nothing is missing and nothing is extra.
-    On success, returns the expected SHA-256 of PCMonitor.Agent.exe. install-hello.ps1 runs it first.
+    On success, returns the expected SHA-256 of PCMonitor.Agent.exe. install-agent.ps1 runs it first.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File verify-build.ps1 -BuildFolder <folder> -Sha256 <build hash>

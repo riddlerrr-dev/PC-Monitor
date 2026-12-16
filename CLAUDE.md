@@ -137,10 +137,14 @@ app/version.py   The commit the image was built from (stamped by the Dockerfile)
 app/static/      Plain JavaScript, no build step: app.js, tz.js (PCTZ), timeline.js (PCTL), style.css
 demo/demo-api.js Pretend server for the GitHub Pages demo
 
-agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT). Today the hello-world service from #14:
-                              Program.cs (host), HelloWorker.cs, Sessions.cs (SessionPicker), Native/ (Win32 calls)
-agent/tests/                  xUnit tests for the agent's pure logic
-agent/scripts/                publish-modes.ps1 (CI), verify-build/install-hello/uninstall-hello.ps1 (test laptop only)
+agent/src/PCMonitor.Agent/    The Windows agent (C#, Native AOT; #16): AgentWorker.cs (the one main loop: pair, check in,
+                              save the plan), DataFolder.cs (locks C:\ProgramData\PCMonitor), StateStore.cs (atomic
+                              saves), HubClient.cs (pinned TLS), Plan.cs (plan check), Backoff.cs, FileLog.cs and
+                              SafeEventLog.cs (logs that never throw), Wake.cs (resume and network), Sessions.cs
+                              (SessionPicker, for #17), Native/ (Win32 calls)
+agent/tests/                  xUnit tests; fixtures/plan.json is written by tests/test_agent_plan_fixture.py
+agent/scripts/                publish-modes.ps1 (CI); verify-build, install-agent, uninstall-agent and pair.ps1 (test
+                              laptop only)
 ```
 
 - **Dependency injection.** Everything is built in `create_app()` and passed in. The monitor gets its config,
@@ -152,6 +156,12 @@ agent/scripts/                publish-modes.ps1 (CI), verify-build/install-hello
   about the next 4 weeks plus pending commands, and the agent only follows them, so the rules live in one place.
   The only rules on the agent are the small weekly backup it uses if the list runs out while offline. The details
   are in `docs/decisions/0001-windows-agent.md`.
+- **The agent's data folder is never trusted** unless the agent locked it down itself; anything found in an untrusted
+  one is deleted, links are never followed, and a failed lockdown never stops the service
+  (`docs/decisions/0003-agent-local-state.md`). The agent never logs the token, a pairing code or a reply.
+- **The shared sample plan** `agent/tests/PCMonitor.Agent.Tests/fixtures/plan.json` is checked against the hub by
+  `tests/test_agent_plan_fixture.py`. After a deliberate change to the plan, regenerate it with
+  `UPDATE_PLAN_FIXTURE=1 uv run pytest tests/test_agent_plan_fixture.py`.
 - Routes that call `monitor.poke()` stay `async` (thread-safety). Blocking PC calls go through
   `asyncio.to_thread`.
 - **Every call to the PC or over the network must have a time limit.** One call that waits for ever froze the

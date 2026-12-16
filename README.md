@@ -218,7 +218,9 @@ You can also run your own ntfy server in Docker and add an access token.
 ## 5. Pairing the PC Monitor app
 
 The PC Monitor app for Windows is being built (see the Roadmap). It will replace SSH and keep enforcing the schedule
-when the PC is offline. The hub's side is ready:
+when the PC is offline. The hub's side is ready. On the PC, the app's service can pair, check in and keep a copy of
+the allowed times, but it doesn't enforce them yet, and until the installer is ready it is only installed on a test
+laptop ([docs/testing.md](docs/testing.md)):
 
 1. In **Settings → Paired PC** (admins only), press **Pair a PC**. A 6-digit code appears. It works once, lasts 10
    minutes, and is cancelled after 5 wrong tries.
@@ -306,6 +308,7 @@ app/
   notify.py      Phone notifications via ntfy
   static/        Web UI (plain JavaScript, no build step): app.js, plus tz.js (dates) and timeline.js
                  (graph and event-log logic); icons/ and manifest.webmanifest for home-screen bookmarks
+agent/           The PC Monitor app for Windows (C#, a Windows service), its tests and its test-laptop scripts
 demo/            demo-api.js: a pretend server that runs in the browser, for the GitHub Pages demo
 tests/           Python tests with a fake PC and clock; Node tests for dates and the graph; a browser
                  check of the demo

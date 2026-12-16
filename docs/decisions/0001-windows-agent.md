@@ -74,7 +74,8 @@ sc.exe failureflag PCMonitorAgent 1
   could run `C:\Program.exe` or `C:\Program Files\PC.exe` instead. The installer checks this with
   `sc.exe qc PCMonitorAgent`: `BINARY_PATH_NAME` must start with `"`.
 - **Restart on failure:** it restarts 5 seconds after a crash. `failureflag 1` makes a non-zero exit count as a
-  failure too. A clean stop never triggers a restart, which is why #16 locks down who may stop the service.
+  failure too. After the third failure Windows keeps repeating the last action, so a service that fails at every
+  start restarts every 5 seconds for ever (seen on the test laptop in #16). A clean stop never triggers a restart, which is why #16 locks down who may stop the service.
 - The exe refuses to run unless it was started by Windows as a service, so it can't be started by accident, for
   example by double-clicking it.
 
@@ -153,7 +154,8 @@ Standard users can create folders in ProgramData, and today's SSH setup puts `me
 already exists, the agent doesn't trust it: it takes ownership and resets the permissions, removing any inherited or
 extra entries, before using it. Anything else the agent writes there follows the same rule.
 
-The hello-world writes nothing there; it logs only to the Windows event log.
+The hello-world writes nothing there; it logs only to the Windows event log. #16 built this: see
+[0003-agent-local-state.md](0003-agent-local-state.md), which also covers links planted in the folder.
 
 ### One install, low memory, few dependencies, built in CI
 

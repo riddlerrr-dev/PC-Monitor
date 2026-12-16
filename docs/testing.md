@@ -237,9 +237,9 @@ development PC:
 
 ```powershell
 $run = <run id>                                        # from the Actions page or: gh run list -b <branch>
-gh run download $run -n agent-hello -D "$env:TEMP\agent-hello-$run"
-scp -r "$env:TEMP\agent-hello-$run" test-pc:C:/ProgramData/PCMonitorBuilds/
-Remove-Item -Recurse "$env:TEMP\agent-hello-$run"
+gh run download $run -n agent -D "$env:TEMP\agent-$run"
+scp -r "$env:TEMP\agent-$run" test-pc:C:/ProgramData/PCMonitorBuilds/
+Remove-Item -Recurse "$env:TEMP\agent-$run"
 ```
 
 The run's summary on GitHub has a table with each build's **build hash** (the SHA-256 of its `SHA256SUMS` file,
@@ -252,102 +252,177 @@ while signed in as `Child`.
 
 The hub can really shut the laptop down, which ends any SSH session. Be ready to switch it on again by hand.
 
-## 4. Hello-world agent service (issue #14)
+## 4. The agent service (issue #16)
 
-The skeleton the agent is built on: a service that starts with Windows, also in Safe Mode, and shows each person
-who signs in one message, "The PC Monitor test service is running". It has no network code or settings. It logs to
-the Windows **Application** event log, source `PCMonitorAgent`. Remove it when the tests are done.
+The agent is a Windows service, `PCMonitorAgent`, running as SYSTEM. It pairs with the test hub, checks in about every
+30 seconds, and keeps a copy of the plan in `C:\ProgramData\PCMonitor`, which only SYSTEM and administrators can open.
+It doesn't enforce anything yet (#17), so the test hub still controls the laptop over SSH. How it works is in
+[0003-agent-local-state.md](decisions/0003-agent-local-state.md).
+
+It logs important things to the Windows **Application** event log (source `PCMonitorAgent`) and more detail to
+`C:\ProgramData\PCMonitor\logs\agent.log`. Both are readable only by administrators:
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMonitorAgent' } -MaxEvents 20 |
+    Format-List TimeCreated, Message
+Get-Content C:\ProgramData\PCMonitor\logs\agent.log -Tail 30
+```
+
+### Install
 
 In PowerShell as administrator on the laptop, in the build's folder:
 
 ```powershell
-cd C:\ProgramData\PCMonitorBuilds\agent-hello-<run id>
+cd C:\ProgramData\PCMonitorBuilds\agent-<run id>
 (Get-FileHash .\aot\SHA256SUMS).Hash                   # must match the "aot" build hash on GitHub
-powershell -ExecutionPolicy Bypass -File .\install-hello.ps1 -BuildFolder .\aot -Sha256 <aot build hash from GitHub>
+powershell -ExecutionPolicy Bypass -File .\install-agent.ps1 -BuildFolder .\aot -Sha256 <aot build hash from GitHub>
 ```
 
-The script refuses to install if any file doesn't match, or if the build or the scripts are in a folder that
-anyone other than an administrator can change. It ends by showing `sc qc` (the path must start with `"`), the
-restart-on-failure settings and the two Safe Mode keys.
+The script refuses to install if any file doesn't match, or if the build or the scripts are in a folder that anyone
+other than an administrator can change. It sets who may control the service and checks it took. It then checks the
+agent has locked its data folder down, and ends by showing:
 
-Reading the event log:
+- `sc qc`: the path must start with `"`;
+- the restart-on-failure settings and the service's permissions;
+- the two Safe Mode keys;
+- the data folder's permissions: only `NT AUTHORITY\SYSTEM` and `BUILTIN\Administrators`.
+
+### Pair
+
+1. If `scripts/agent_client.py` is still paired with the test hub (section 2), press **Unpair** in
+   **Settings → Paired PC** first: the hub has one paired PC at a time.
+2. Press **Pair a PC** and note the code.
+3. On the laptop, in PowerShell as administrator, in the build's folder:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\pair.ps1 -Hub <docker-machine-ip> -Port 8444 -Code <code>
+   ```
+
+   It prints "Paired with the hub at …" and the hub's key, which must match the fingerprint in Settings. Within a
+   minute the card shows the agent's version (such as `0.1.0+1a2b3c4`) and a last check-in under a minute old.
+
+Only administrators can pair: the script writes a request into the locked data folder, and the service picks it up.
+Errors are explained in plain words. "This hub already has a paired PC" means another PC must be unpaired in Settings
+first.
+
+### Change the hub's address
+
+If the Docker machine's IP address changes, no new pairing is needed:
 
 ```powershell
-Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMonitorAgent' } -MaxEvents 10 |
-    Format-List TimeCreated, Message
+powershell -ExecutionPolicy Bypass -File .\pair.ps1 -Hub <new address> -Port 8444 -ChangeAddress
 ```
+
+The agent saves the new address only if the hub there has the key it paired with. To try it without changing any IP
+address, switch between the Docker machine's IP address and its name (if the laptop can resolve it). Then try a port
+where nothing listens, such as `-Port 9999`: it must answer "Couldn't reach … The address wasn't changed".
 
 ### Checks
 
-1. **Starts on boot.** Run `shutdown.exe /r /t 5`, which gives SSH time to return. Use a restart, not Shut down: with Fast Startup on, Shut down
-   hibernates services instead of stopping them. Afterwards, compare `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`
-   with the "test service started" event. It should be within a minute or so.
-2. **Message to `Child`.** At the laptop, sign in as `Child` (a standard user). A "PC Monitor (test)" box appears
-   within about 5 seconds. The log says "Message shown to Child".
-3. **Fast user switching.** Signed in as `Admin` at the laptop, choose **Switch user** and sign in as `Child`: the
-   message appears for `Child`. Switch back to `Admin`: no second message, because each sign-in gets one.
-4. **Restarts if killed.** `Stop-Process -Name PCMonitor.Agent -Force`, wait 10 seconds, then
-   `Get-Service PCMonitorAgent` shows **Running**.
-5. **Memory.** After 5 minutes idle:
-   `Get-Process PCMonitor.Agent | Select-Object WorkingSet64, PrivateMemorySize64`. CI builds only Native AOT. To compare
-   publish modes again, remove `-Modes aot` from the publish step in `ci.yml` on a branch. Then, for each mode's
-   folder (`.\self-contained`, `.\single-file`, `.\single-file-trimmed`), uninstall and install it with that mode's
-   build hash. The framework-dependent build needs a .NET runtime, which the laptop doesn't have, so it isn't
-   installed.
-6. **Antivirus.**
+At the laptop, `Child` (a standard user, no password) is signed in. The other steps are over `ssh test-pc` as
+`Admin`.
+
+1. **`Child` can't touch it.** Signed in as `Child`, in PowerShell:
 
    ```powershell
-   Get-MpComputerStatus | Select-Object AMServiceEnabled, RealTimeProtectionEnabled, AntivirusSignatureLastUpdated
-   Get-MpThreatDetection                              # nothing about PCMonitor
-   Start-MpScan -ScanType CustomScan -ScanPath C:\ProgramData\PCMonitorBuilds
-   Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy -Name VerifiedAndReputablePolicyState  # Smart App Control: 0 off, 1 on, 2 evaluation
+   Get-ChildItem C:\ProgramData\PCMonitor                       # access denied
+   Set-Content C:\ProgramData\PCMonitor\pair-request.json x     # access denied: Child can't start pairing
+   sc.exe stop PCMonitorAgent                                   # [SC] OpenService FAILED 5: Access is denied
+   Stop-Service PCMonitorAgent                                  # cannot open the service
+   sc.exe config PCMonitorAgent start= disabled                 # access denied
+   sc.exe delete PCMonitorAgent                                 # access denied
    ```
 
-   For SmartScreen, give a copy the "downloaded from the internet" mark. Then, at the laptop, double-click it in
-   Explorer and note what appears. If Windows lets it run, a console window flashes up and closes: it won't run
-   outside the service.
+   `pair.ps1` refuses with "Run this as an administrator". In the **Services** app, Stop, Pause and the startup type
+   are greyed out or refused. In **Task Manager → Details**, **End task** on `PCMonitor.Agent.exe` is refused.
+
+2. **A folder planted before install is taken back.** Do this **before** installing (uninstall first if needed). Over
+   SSH as `Admin`, make the folder as `Child` would: owned by `Child`, with full control. Plant a `pairing.json` for
+   a hub that doesn't exist, and a junction to a scratch folder with a canary file in it:
 
    ```powershell
-   $copy = "$env:USERPROFILE\Desktop\smartscreen-test.exe"
-   Copy-Item .\aot\PCMonitor.Agent.exe $copy
-   Set-Content -Path $copy -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
-   # after the test:
-   Remove-Item $copy
+   $data = "$env:ProgramData\PCMonitor"; $scratch = "$env:ProgramData\PCMonitorCanary"
+   New-Item -ItemType Directory -Force -Path $data, $scratch | Out-Null
+   Set-Content "$scratch\canary.txt" 'canary'
+   $before = (Get-Acl "$scratch\canary.txt").Sddl, (Get-Acl $scratch).Sddl
+   icacls.exe $data /setowner Child
+   icacls.exe $data /grant "Child:(OI)(CI)F"
+   Set-Content "$data\pairing.json" ('{"host":"192.0.2.1","port":8444,"pin":"' + ('a' * 64) + '","agent_id":1,"token":"' + ('T' * 43) + '"}')
+   cmd /c mklink /J "$data\junction" $scratch
    ```
 
-7. **Refuses an unsafe build folder.** Make `Child` the owner of one file in a scratch copy of the build:
-   `Copy-Item .\aot .\aot-check -Recurse`, then `icacls.exe .\aot-check\SHA256SUMS /setowner Child`. Then
-   `powershell -ExecutionPolicy Bypass -File .\verify-build.ps1 -BuildFolder .\aot-check -Sha256 <aot build hash>`
-   must fail with "owned by …\Child". Afterwards, `Remove-Item -Recurse .\aot-check`.
-8. **Safe Mode.** This uses a one-time Safe Mode boot entry, so the restart afterwards goes back to normal by
-   itself and nothing has to be run in Safe Mode. Over `ssh test-pc`, in PowerShell as administrator:
+   Install. Then check:
+
+   - `icacls $data` shows only SYSTEM and Administrators, and `Get-ChildItem $data` shows only `logs`.
+   - The event log says the folder "wasn't secure, so everything in it was deleted", then "Loaded: not paired". It
+     never tried 192.0.2.1.
+   - `Get-Content "$scratch\canary.txt"` still says `canary`, and `(Get-Acl "$scratch\canary.txt").Sddl,
+     (Get-Acl $scratch).Sddl` are the same as `$before`.
+
+   Afterwards `Remove-Item -Recurse $scratch`, and pair as above.
+3. **Restart.** `shutdown.exe /r /t 5`. After it's back, the event log has "started (normally)" and "Checked in with
+   the hub" within a minute of `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`, and the card's last check-in
+   is fresh.
+4. **Shut down with Fast Startup on.**
+
+   ```powershell
+   (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power').HiberbootEnabled   # 1 = on
+   ```
+
+   At the laptop, use **Start → Power → Shut down**, wait, and switch it on again. The service resumes rather than
+   starting afresh: there is no new "started" event. The local log says "Checking in soon: resume", and the event
+   log has "Checked in with the hub" within a minute.
+5. **Safe Mode**, with a one-time boot entry, so the restart afterwards goes back to normal by itself. Over SSH:
 
    ```powershell
    $out = bcdedit.exe /copy "{current}" /d "PC Monitor Safe Mode test" | Out-String
    $entry = [regex]::Match($out, '\{[0-9a-fA-F-]{36}\}').Value
-   bcdedit.exe /set $entry safeboot minimal               # later: safeboot network, for Safe Mode with Networking
-   bcdedit.exe /bootsequence $entry                       # use it for the next start only
+   bcdedit.exe /set $entry safeboot minimal
+   bcdedit.exe /bootsequence $entry
    shutdown.exe /r /t 5
    ```
 
-   SSH doesn't work in Safe Mode, so the rest is at the laptop. Sign in as `Child`; a PIN doesn't work in Safe Mode,
-   so use the password if it has one. The message should appear. Both modes say "Safe Mode" in the corners; to tell
-   them apart, run `reg query HKLM\SYSTEM\CurrentControlSet\Control\SafeBoot\Option /v OptionValue` in a Command
-   Prompt (`0x1` = Safe Mode, `0x2` = with Networking). Restart from the Start menu to go back to normal.
+   Wait a few minutes in Safe Mode, then restart from the Start menu. Back over SSH, the local log shows "started (in
+   Safe Mode)", the saved plan loaded, "Can't listen for network changes" once, failed check-ins with growing waits,
+   and no repeated start-ups (the event log has one "Service started successfully" for the Safe Mode boot). Repeat with
+   `bcdedit.exe /set $entry safeboot network` and `/bootsequence $entry`. This time the log shows "started (in Safe
+   Mode with Networking)" and "Checked in". Wi-Fi doesn't come up in Safe Mode, so this needs an Ethernet cable
+   (through the USB dock, the laptop gets another address; `Resolve-DnsName pc-monitor-test` finds it). Without one
+   the agent just keeps retrying, as in plain Safe Mode. Afterwards, `bcdedit.exe /delete $entry`.
+6. **Network cable out.** Note `(Get-Process PCMonitor.Agent).StartTime`. Unplug the cable (and turn Wi-Fi off) for
+   about 5 minutes, then plug it back in. The local log shows the waits growing (15, 30, 60, 120, 240 seconds), then a
+   check-in within a minute of reconnecting; the card's last check-in is fresh. `StartTime` is unchanged, so it
+   neither crashed nor restarted.
+7. **Unpair, then pair again.** Press **Unpair** in Settings. Within 30 seconds the event log says the hub "no longer
+   accepts this PC". `Test-Path C:\ProgramData\PCMonitor\pairing.json, C:\ProgramData\PCMonitor\plan.json` are both
+   `True`, and `Get-Service PCMonitorAgent` is **Running**. Pair again with a new code: it says "Paired … as PC
+   <new number>", and the card shows the new pairing checking in.
+8. **No secrets in the logs.** After the checks above, over SSH as `Admin`. This reads the current token without
+   printing it, then searches for it and for every code used:
 
-   Repeat with `safeboot network` (the same `$entry`, `bcdedit.exe /set $entry safeboot network` and
-   `/bootsequence` again). Afterwards, over SSH, check the event log and delete the entry with
-   `bcdedit.exe /delete $entry`.
+   ```powershell
+   $token = (Get-Content C:\ProgramData\PCMonitor\pairing.json -Raw | ConvertFrom-Json).token
+   $secrets = @($token, '<code 1>', '<code 2>')
+   Select-String -Path C:\ProgramData\PCMonitor\logs\*.log -SimpleMatch -Pattern $secrets -List   # nothing
+   Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'PCMonitorAgent' } |
+       Where-Object { $m = $_.Message; $secrets | Where-Object { $m.Contains($_) } } | Measure-Object   # Count 0
+   Remove-Variable token, secrets
+   ```
+
+The checks from #14 still apply to any new build: memory (`Get-Process PCMonitor.Agent | Select-Object
+WorkingSet64, PrivateMemorySize64`), antivirus (`Get-MpThreatDetection`), and `verify-build.ps1` refusing a build
+folder owned by `Child`.
 
 ### Remove
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\uninstall-hello.ps1
-cd \; Remove-Item -Recurse C:\ProgramData\PCMonitorBuilds\agent-hello-<run id>
+powershell -ExecutionPolicy Bypass -File .\uninstall-agent.ps1
+cd \; Remove-Item -Recurse C:\ProgramData\PCMonitorBuilds\agent-<run id>
 ```
 
-The uninstall script stops and deletes the service, removes the Safe Mode keys, the event-log source and
-`C:\Program Files\PC Monitor`, and checks that none of them is left.
+The uninstall script stops and deletes the service, and removes the Safe Mode keys, the event-log source,
+`C:\Program Files\PC Monitor` and the data folder with its token. It then checks that none of them is left. Press
+**Unpair** in Settings as well, so the hub forgets the PC.
 
 ## 5. Reset
 
@@ -364,8 +439,8 @@ docker compose -f docker-compose.test.yml up -d --build
 
 **Laptop:**
 
-1. If the hello-world service is installed, remove it ([section 4](#remove)). Once there is a real agent
-   (issue #16 onwards): uninstall it, and check `C:\ProgramData\PCMonitor` has gone.
+1. If the agent is installed, remove it ([section 4](#remove)) and check `C:\ProgramData\PCMonitor` has gone.
+   Press **Unpair** in the test hub's Settings.
 2. Remove any accounts a test created, such as a **Parent** account (**Settings → Accounts → Other users**). Never
    remove `Admin`.
 3. Put `Child` back to standard or administrator with the commands under [Accounts](#accounts). If the account
