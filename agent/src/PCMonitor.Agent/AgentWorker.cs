@@ -945,10 +945,13 @@ internal sealed partial class AgentWorker : BackgroundService
         SaveTime();
     }
 
-    /// <summary>Only while the hub answers: offline, the usual growing waits apply.</summary>
+    /// <summary>
+    /// Also after a failed check-in: one failure mustn't leave an Unblock waiting until after the shutdown. Offline,
+    /// that is a dozen tries in the last minute, then the usual growing waits.
+    /// </summary>
     private void CheckInSoonerIfShuttingDown()
     {
-        if (_pairing is not null && _unreachableSince is null && !_refused
+        if (_pairing is not null && !_refused
             && _enforcer.ShutdownWithin(_clock.Now, ShutdownSoon) && _nextCheckin > Up + CheckInWhenShutdownSoon)
         {
             _nextCheckin = Up + CheckInWhenShutdownSoon;

@@ -131,9 +131,12 @@ seconds, except that **the agent does the timing itself** (below):
   and unlocking can't keep putting it off; at most 30 seconds are gained. (Asked for by Alex after the test laptop
   showed a child signing in during the countdown had no warning at all. The hub over SSH has the same gap.)
 - **Check-ins every 5 seconds when a shutdown is near:** during a countdown, and in the last minute before a deadline
-  the child was warned of, as long as the hub is answering (offline, the usual growing waits apply). An Unblock or
-  extra time then reaches the agent within about 5 seconds. At one check-in every 30 seconds, an Unblock 25 seconds
-  before the end of a countdown arrived after the shutdown on the test laptop; over SSH the hub acted at once.
+  the child was warned of, failed ones included (offline, that is about a dozen tries, then the usual growing waits).
+  An Unblock or extra time then reaches the agent within about 5 seconds. At one check-in every 30 seconds, an Unblock
+  25 seconds before the end of a countdown arrived after the shutdown on the test laptop; over SSH the hub acted at
+  once. The first build of this failed too: uvicorn closes an idle connection after 5 seconds, so a check-in 5 seconds
+  after the last one reused a connection just as the hub closed it ("ResponseEnded"), and one failure put the agent
+  back on its slower retries. So a connection idle for 2 seconds is never reused, and failures are retried at once.
 - **"Shutdown cancelled".** When an Unblock or extra time gives the child longer, a box says so with the new end time
   ("Shutdown cancelled. This PC can stay on until 21:30."). If a warning for the new end is due at once, it is one box
   ("… can now stay on until 21:30, 11 minutes from now …"), not two. Less time (the end brought forward) just gets its

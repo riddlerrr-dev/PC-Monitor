@@ -81,12 +81,17 @@ internal interface IHubApi
 /// clock still reaches its hub. The check runs inside the TLS handshake, so with the wrong key nothing is sent.</item>
 /// <item>TLS 1.2 or 1.3; no proxy (the hub is on the home network); no redirects; no cookies.</item>
 /// <item>Time limits on connecting and on the whole call, and a size limit on replies.</item>
+/// <item>A connection idle for <see cref="ReuseWithin"/> isn't used again, well before the hub closes it (uvicorn
+/// closes idle connections after 5 seconds). The calls of one pass share a connection; the next check-in opens its
+/// own. Reusing one just as the hub closed it failed the call ("ResponseEnded"), found on the test laptop with
+/// check-ins every 5 seconds.</item>
 /// </list>
 /// </summary>
 internal sealed partial class HubClient : IHubApi, IDisposable
 {
     public static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(20);
+    public static readonly TimeSpan ReuseWithin = TimeSpan.FromSeconds(2);
     public const int MaxReplyBytes = 256 * 1024;
     public const int MaxHeaderKilobytes = 16;
 
@@ -214,7 +219,7 @@ internal sealed partial class HubClient : IHubApi, IDisposable
         ConnectTimeout = ConnectTimeout,
         MaxConnectionsPerServer = maxConnections,
         MaxResponseHeadersLength = MaxHeaderKilobytes,
-        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
+        PooledConnectionIdleTimeout = ReuseWithin,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         SslOptions = new SslClientAuthenticationOptions
         {

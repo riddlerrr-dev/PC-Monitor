@@ -607,6 +607,37 @@ public sealed class AgentWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task AFailedCheckInDuringTheCountdownIsTriedAgainInFiveSeconds()
+    {
+        // Found on the test laptop: one failed check-in ("ResponseEnded") put the agent back on its 12 to 17 second
+        // retries, and the Unblock arrived after the shutdown.
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None); // blocked: the countdown
+        _hub.OnCheckin = (_, _, _) => new CheckinReply(HubStatus.Unreachable, "connection error ResponseEnded", null);
+        _time.Advance(TimeSpan.FromSeconds(5));
+        await worker.StepAsync(CancellationToken.None);
+        var failedAt = _hub.Calls.Count;
+
+        _hub.OnCheckin = (_, _, _) => new CheckinReply(HubStatus.Ok, null, AllDayPlan(TrustedClock.Iso(_time.Now)));
+        for (var i = 0; i < 5; i++) // 5 seconds
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            await worker.StepAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(failedAt + 1, _hub.Calls.Count);
+        Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Empty(_power.Shutdowns);
+    }
+
+    [Fact]
+    public void AConnectionIsntReusedOnceTheHubMayHaveClosedIt() =>
+        Assert.True(HubClient.ReuseWithin < TimeSpan.FromSeconds(5)); // uvicorn closes idle connections after 5 seconds
+
+    [Fact]
     public async Task AResumeDuringTheCountdownCarriesOnWithIt()
     {
         // Found on the test laptop (Modern Standby): Windows says "resumed" a few seconds after the PC goes into
