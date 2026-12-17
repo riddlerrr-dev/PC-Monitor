@@ -128,7 +128,9 @@ seconds, except that **the agent does the timing itself** (below):
   down with no notice. That is a known limit: the child saw the countdown before putting the PC to sleep.
   This holds only for a countdown someone saw. One shown to nobody (it started at the sign-in screen, or a Block
   arrived while the screen was off) doesn't hold back a wake: waking is reported as a power-on and gets the full
-  countdown, as a Block that arrived while the PC was off would.
+  countdown, as a Block that arrived while the PC was off would. A wake is also taken again straight after each
+  check-in, before its plan is acted on: offline in standby, the check-in that brings a Block can be under way as the
+  screen comes on.
 - **A service restart isn't a power-on.** After an upgrade or a crash recovery the service starts in the middle of a
   session. If Windows has been up for 5 minutes or more, the agent logs "restarted" and reports no power-on event.
   Enforcement is as normal.
@@ -302,7 +304,11 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
 - **A Block while asleep:** asleep from 00:32:42, the Block arrived at 00:32:50 and its countdown was shown to nobody.
   The screen came on at 00:33:08: the countdown carried on (one box, 43 seconds), and an Unblock at 00:33:24 called it
   off, but no power-on was reported for the wake. That led to the rule that only a countdown someone saw holds back a
-  wake.
+  wake. On the next build, the laptop had no network in standby, so the Block came with the check-in under way as the
+  screen came on (01:18:22): the countdown started first, then the wake carried on with it, with no power-on and two
+  boxes (60 and 61 seconds). That led to taking a wake again after the check-in.
+- **A countdown seen, then sleep:** blocked at 01:21:32 with the box shown, asleep at 01:22:12, woken at 01:22:29 with
+  3 seconds left: no power-on, the shutdown put back to 30 seconds with the box, and the shutdown at 01:23:00.
 
 *Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
 Windows); a BIOS set-back; plain Safe Mode; and Windows Home.

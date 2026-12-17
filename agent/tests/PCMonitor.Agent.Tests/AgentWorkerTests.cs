@@ -750,6 +750,40 @@ public sealed class AgentWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task AWakeDuringTheCheckInIsTakenBeforeTheBlockItBrings()
+    {
+        // Found on the test laptop: offline in standby, the check-in that brought a Block was under way as the screen
+        // came on. The countdown started first, so the wake carried on with it: no power-on, and two boxes.
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now))); // allowed until 22:00
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _wake.ScreenChanged(on: false);
+        _screen.Result = MessageResult.NobodyThere;
+        HubUnreachable(); // no network in standby
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await worker.StepAsync(CancellationToken.None);
+
+        _hub.OnCheckin = (_, _, _) =>
+        {
+            _screen.Result = MessageResult.Shown;
+            _wake.ScreenChanged(on: true); // the screen comes on during the check-in
+            return new CheckinReply(HubStatus.Ok, null, BlockedPlan(TrustedClock.Iso(_time.Now)));
+        };
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await worker.StepAsync(CancellationToken.None);
+        HubSends(() => BlockedPlan(TrustedClock.Iso(_time.Now)));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.StartsWith("PC turned on or woke from sleep while blocked", _hub.Events[1].Message, StringComparison.Ordinal);
+        Assert.Equal(["This PC is blocked right now. Shutting down in 60 seconds. Save your work."], _screen.Shown.Select(m => m.Text));
+        Assert.DoesNotContain("Woke during the countdown", _log.All, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ARestartWhileThePCIsOnIsNotAPowerOnButStillEnforces()
     {
         _time.Counter = TimeSpan.FromHours(2); // Windows has been up for two hours: an upgrade or a crash recovery

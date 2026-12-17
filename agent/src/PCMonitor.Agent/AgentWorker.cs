@@ -220,23 +220,7 @@ internal sealed partial class AgentWorker : BackgroundService
             }
         }
 
-        if (_wake.TakeResumed())
-        {
-            OnResume();
-        }
-
-        if (_wake.Take() is { } woke)
-        {
-            _backoff.Reset();
-            var at = Up + woke.Delay;
-            if (at < _nextCheckin)
-            {
-                _nextCheckin = at;
-            }
-
-            _announce |= woke.Reason == "resume";
-            LogWoken(_logger, woke.Reason);
-        }
+        NoticeWake();
 
         if (Up >= _nextVerify)
         {
@@ -251,6 +235,10 @@ internal sealed partial class AgentWorker : BackgroundService
         {
             checkedIn = await CheckInAsync(cancellationToken).ConfigureAwait(false);
         }
+
+        // A wake during the check-in (the network comes back as the screen comes on) is taken before its plan is acted
+        // on: otherwise a Block it brings starts a countdown first, and the wake carries on with it unreported.
+        NoticeWake();
 
         if (_clock.Watch() is { } clockReport)
         {
@@ -920,6 +908,27 @@ internal sealed partial class AgentWorker : BackgroundService
         {
             _waitForHubUntil = Up + WaitForHub;
             LogWaitingForHub(_logger, (int)WaitForHub.TotalMinutes);
+        }
+    }
+
+    private void NoticeWake()
+    {
+        if (_wake.TakeResumed())
+        {
+            OnResume();
+        }
+
+        if (_wake.Take() is { } woke)
+        {
+            _backoff.Reset();
+            var at = Up + woke.Delay;
+            if (at < _nextCheckin)
+            {
+                _nextCheckin = at;
+            }
+
+            _announce |= woke.Reason == "resume";
+            LogWoken(_logger, woke.Reason);
         }
     }
 
