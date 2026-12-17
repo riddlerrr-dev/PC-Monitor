@@ -246,6 +246,107 @@ public class EnforcerTests
     }
 
     [Fact]
+    public void ABoxForSomeoneWhoSignsInWaitsForTheHubSoItIsntOutOfDate()
+    {
+        // Found on the test laptop: switched on after an Unblock, the saved plan still said blocked, so the child signed
+        // in to the countdown and then "Shutdown cancelled": two boxes, the first one wrong.
+        var now = Deadline.AddHours(1);
+        _enforcer.CanAskHub = true;
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now, Reason.Blocked); // at the sign-in screen
+
+        _screen.Result = MessageResult.Shown; // Child signs in
+        NotAllowed(now.AddSeconds(3), Reason.Blocked);
+        Assert.True(_enforcer.WaitingForHub);
+        _enforcer.HubAnsweredAt = now.AddSeconds(4); // unblocked
+        _enforcer.Step(now.AddSeconds(4), new Verdict(true, Reason.Allowed, null), Settings, Clock);
+        _enforcer.Step(now.AddSeconds(6), new Verdict(true, Reason.Allowed, null), Settings, Clock);
+
+        Assert.False(_enforcer.WaitingForHub);
+        Assert.Empty(_screen.Shown); // nothing at all: the countdown was never seen, so its end isn't news either
+    }
+
+    [Fact]
+    public void WithNoAnswerTheBoxShowsAfterTenSeconds()
+    {
+        var now = Deadline.AddHours(1);
+        _enforcer.CanAskHub = true;
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now, Reason.Blocked);
+
+        _screen.Result = MessageResult.Shown;
+        NotAllowed(now.AddSeconds(5), Reason.Blocked);
+        NotAllowed(now.AddSeconds(10), Reason.Blocked);
+        Assert.Empty(_screen.Shown);
+        NotAllowed(now.AddSeconds(15), Reason.Blocked);
+
+        Assert.Equal([("This PC is blocked right now. Shutting down in 45 seconds. Save your work.", TimeSpan.FromSeconds(45))], _screen.Shown);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ABoxIsShownAtOnceWhenTheHubJustAnsweredOrIsKnownToBeOffline(bool hubJustAnswered)
+    {
+        var now = Deadline.AddHours(1);
+        _enforcer.CanAskHub = hubJustAnswered;
+        _enforcer.HubAnsweredAt = hubJustAnswered ? now.AddSeconds(4) : DateTimeOffset.MinValue;
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now, Reason.Blocked);
+
+        _screen.Result = MessageResult.Shown;
+        NotAllowed(now.AddSeconds(5), Reason.Blocked);
+
+        Assert.Equal("This PC is blocked right now. Shutting down in 55 seconds. Save your work.", _screen.Shown.Single().Text);
+    }
+
+    [Fact]
+    public void LockingAndUnlockingWhileTheHubIsSlowCantStretchTheCountdown()
+    {
+        var now = Deadline.AddHours(1);
+        _enforcer.CanAskHub = true; // the hub never answers
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now, Reason.Blocked); // shutdown due at +60
+
+        // Signs in with 5 seconds left: 30 seconds are claimed at once, so the shutdown can't come while the box waits.
+        _screen.Result = MessageResult.Shown;
+        NotAllowed(now.AddSeconds(55), Reason.Blocked);
+        NotAllowed(now.AddSeconds(60), Reason.Blocked);
+        Assert.Empty(_power.Shutdowns);
+        NotAllowed(now.AddSeconds(65), Reason.Blocked); // the box, 10 seconds on: still 30 seconds to save work
+        Assert.Equal("This PC is blocked right now. Shutting down in 30 seconds. Save your work.", _screen.Shown.Single().Text);
+
+        // Lock and unlock, again and again: the box shows the time left, but nothing more is given.
+        for (var t = 70; t < 90; t += 4)
+        {
+            _screen.Person = null;
+            NotAllowed(now.AddSeconds(t), Reason.Blocked);
+            _screen.Person = "1:Child";
+            NotAllowed(now.AddSeconds(t + 2), Reason.Blocked);
+        }
+
+        Assert.Empty(_power.Shutdowns);
+        NotAllowed(now.AddSeconds(95), Reason.Blocked);
+        Assert.Single(_power.Shutdowns);
+        // Put back twice, both for the one arrival: on signing in, then to 30 seconds from when the box showed.
+        Assert.Equal(2, _log.Entries.Count(e => e.Message.Contains("put the shutdown back", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void ACountdownNobodySawEndsWithNoCancelledBox()
+    {
+        var now = Deadline.AddHours(1);
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now, Reason.Blocked);
+        _screen.Result = MessageResult.Shown;
+        _screen.Person = null; // the sign-in screen
+        _enforcer.Step(now.AddSeconds(5), new Verdict(true, Reason.Allowed, null), Settings, Clock);
+
+        Assert.Empty(_screen.Shown);
+        Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void UnlockingDuringTheWarningsShowsTheCurrentOne()
     {
         Allowed(Deadline.AddMinutes(-15));

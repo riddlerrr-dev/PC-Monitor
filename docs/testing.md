@@ -607,6 +607,8 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
       shows again with the seconds left. Unblock.
     - With a warning showing, lock the screen and unlock it a minute later: the box shows again with the minutes left
       until the same end time, and the test hub gets no new warning event.
+    - Press Block and wait for the countdown, then switch the laptop off (or let it shut down). Press Unblock, switch
+      it on and sign in as `Child`: no box at all, and the test hub gets "PC turned on", not "while blocked".
 14. **Windows Home.** Switch to the Home install ([Two Windows](#two-windows-pro-and-home)), pair it instead of the
     Pro one, and repeat checks 1, 2 and 13: the warnings, the countdown and a message show for `Child`, and the
     shutdown happens.

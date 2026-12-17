@@ -53,6 +53,20 @@ internal sealed partial class AgentWorker : BackgroundService
     public static readonly TimeSpan WaitForHub = TimeSpan.FromMinutes(3);
 
     /// <summary>
+    /// At switch-on or waking, how long to wait for the hub before acting on the saved plan, which may be out of date
+    /// (an Unblock while the PC was off): so the child isn't shown a countdown and then "cancelled".
+    /// </summary>
+    public static readonly TimeSpan FreshPlanWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>While waiting for the hub's answer, a failed check-in is tried again this soon.</summary>
+    public static readonly TimeSpan FreshPlanRetry = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The hub hasn't answered for this long while the PC was awake: it is known to be offline, and nothing waits for it.
+    /// </summary>
+    public static readonly TimeSpan KnownOfflineAfter = TimeSpan.FromMinutes(1);
+
+    /// <summary>
     /// After this long in one pass, no new call to the hub is started (more events, acknowledgements): they wait for the
     /// next pass. With each call limited to 20 seconds, a pass stays well inside the watchdog's limit.
     /// </summary>
@@ -92,6 +106,9 @@ internal sealed partial class AgentWorker : BackgroundService
     private TimeSpan? _verifyLogged;
     private TimeSpan? _unreachableSince;
     private TimeSpan? _waitForHubUntil;
+    private TimeSpan? _freshPlanUntil;
+    private TimeSpan? _failingSince;
+    private TimeSpan _lastCheckin = TimeSpan.MinValue;
 
     private bool _lockdownFailed;
     private bool _longOutageLogged;
@@ -245,8 +262,10 @@ internal sealed partial class AgentWorker : BackgroundService
             ReportClock(clockReport);
         }
 
+        _enforcer.CanAskHub = _pairing is not null && !_refused && !KnownOffline;
         Enforce();
         CheckInSoonerIfShuttingDown();
+        CheckInSoonerIfWaitingForHub();
 
         if (checkedIn)
         {
@@ -601,6 +620,7 @@ internal sealed partial class AgentWorker : BackgroundService
     private async Task<bool> CheckInAsync(CancellationToken cancellationToken)
     {
         var pairing = _pairing!;
+        _lastCheckin = Up;
         var reply = await _hub.CheckinAsync(pairing.Address, pairing.Pin, pairing.Token, Body(), cancellationToken)
             .ConfigureAwait(false);
         if (HandleCheckin(pairing.Address, reply) is { } plan)
@@ -636,11 +656,15 @@ internal sealed partial class AgentWorker : BackgroundService
 
                 _refused = false;
                 _unreachableSince = null;
+                _failingSince = null;
+                _freshPlanUntil = null;
                 _longOutageLogged = false;
                 _wrongKeyLogged = false;
                 _announce = false;
                 _nextCheckin = up + _backoff.AfterSuccess();
-                return TakePlan(reply.Plan ?? []);
+                var taken = TakePlan(reply.Plan ?? []);
+                _enforcer.HubAnsweredAt = _clock.Now; // after its hub_time
+                return taken;
 
             case HubStatus.Unauthorized:
                 if (!_refused)
@@ -651,13 +675,16 @@ internal sealed partial class AgentWorker : BackgroundService
                 }
 
                 _unreachableSince = null;
+                _failingSince = null;
+                _freshPlanUntil = null; // no answer is coming
                 _longOutageLogged = false;
                 _nextCheckin = up + _backoff.AfterRefused();
                 return null;
 
             default:
                 _unreachableSince ??= up;
-                var wait = _backoff.AfterFailure();
+                _failingSince ??= up;
+                var wait = WaitingForHub ? FreshPlanRetry : _backoff.AfterFailure(); // a short wait doesn't grow the backoff
                 _nextCheckin = up + wait;
                 LogCheckinFailed(_logger, address, reply.Status, reply.Why ?? "", (int)wait.TotalSeconds);
                 if (reply.Status == HubStatus.WrongKey && !_wrongKeyLogged)
@@ -900,6 +927,14 @@ internal sealed partial class AgentWorker : BackgroundService
         {
             _powerOnPending = true;
             _powerOnResumed = resumed;
+
+            // The saved plan may be out of date: ask the hub first, briefly, unless it is known to be offline.
+            _freshPlanUntil = null;
+            if (_pairing is not null && !_refused && !KnownOffline)
+            {
+                _freshPlanUntil = Up + FreshPlanWait;
+                _nextCheckin = Up;
+            }
         }
 
         // A clock set back, with nothing else wrong, may just be a flat clock battery: give the hub a moment to answer.
@@ -932,8 +967,15 @@ internal sealed partial class AgentWorker : BackgroundService
         }
     }
 
+    /// <summary>Switch-on, waking or a box for someone who just arrived is waiting briefly for the hub's answer.</summary>
+    private bool WaitingForHub => (_freshPlanUntil is { } until && Up < until) || _enforcer.WaitingForHub;
+
+    /// <summary>The hub hasn't answered for a minute or more while the PC was awake (failures while asleep don't count).</summary>
+    private bool KnownOffline => _failingSince is { } since && Up - since >= KnownOfflineAfter;
+
     private void OnResume()
     {
+        _failingSince = null; // Modern Standby often has no network: that says nothing about now
         if (_clock.Resume() is { } clockReport)
         {
             ReportClock(clockReport);
@@ -968,6 +1010,21 @@ internal sealed partial class AgentWorker : BackgroundService
         }
     }
 
+    /// <summary>While a box or the switch-on waits for the hub's answer, a failed check-in is tried again every 2 seconds.</summary>
+    private void CheckInSoonerIfWaitingForHub()
+    {
+        if (_pairing is null || _refused || !WaitingForHub)
+        {
+            return;
+        }
+
+        var soon = _lastCheckin + FreshPlanRetry > Up ? _lastCheckin + FreshPlanRetry : Up;
+        if (_nextCheckin > soon)
+        {
+            _nextCheckin = soon;
+        }
+    }
+
     private void Enforce()
     {
         if (_plan is not { } saved || _times is not { } times)
@@ -982,6 +1039,16 @@ internal sealed partial class AgentWorker : BackgroundService
         }
 
         _noPlanLogged = false;
+        if (_freshPlanUntil is { } fresh)
+        {
+            if (Up < fresh)
+            {
+                return; // switched on or woke: waiting briefly for the hub, as the saved plan may be out of date
+            }
+
+            _freshPlanUntil = null;
+        }
+
         var now = _clock.Now;
         var verdict = times.At(now);
         if (_clock.SetBack)

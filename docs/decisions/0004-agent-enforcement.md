@@ -149,12 +149,32 @@ seconds, except that **the agent does the timing itself** (below):
   shown to nobody (the sign-in screen) or to a locked screen. The agent asks every pass who is at the screen, signed in
   and unlocked (`WTSSessionInfoEx`; polling, not session-change notifications, keeps it in the one loop and testable).
   With under 30 seconds left, the shutdown is put back to give them 30 seconds to save, once per shutdown, so locking
-  and unlocking can't keep putting it off; at most 30 seconds are gained. (Asked for by Alex after the test laptop
+  and unlocking can't keep putting it off; at most 30 seconds are gained (40 if the box waits for the hub, below). (Asked for by Alex after the test laptop
   showed a child signing in during the countdown had no warning at all. The hub over SSH has the same gap.) The same
   30 seconds are given when a first warning comes with less than that left: in Modern Standby the agent only runs now
   and then (on the test laptop the 1-minute warning came with 8 seconds left), or a parent set the end seconds away.
   A box sent while the screen is locked shows on the lock screen (Windows does that), so after unlocking the child may
   see it twice, the second time with the time left brought up to date.
+- **The hub is asked before a box that may be out of date.** A box can't be taken back (below), so the child shouldn't
+  be shown a countdown the hub has already called off. On the test laptop, switched on after an Unblock, the saved
+  plan still said blocked: the child signed in to the countdown, then got "Shutdown cancelled" seconds later, with the
+  first box still up. Asked for by Alex, so that children aren't arguing with a box that was already wrong:
+  - **At switch-on and waking**, the agent checks in before acting on the saved plan, trying every 2 seconds for up
+    to 10 seconds; then it goes by the saved plan as before. The power-on event waits too, so it says what the hub
+    said.
+  - **At signing in or unlocking** during a countdown or the warnings, the box waits for a check-in, for up to 10
+    seconds, unless the hub answered in the last 2 seconds.
+  - Neither waits when the hub is known to be offline: it hasn't answered for a minute while the PC was awake (failed
+    check-ins in Modern Standby, which often has no network, don't count). Retries while waiting don't grow the
+    offline back-off.
+  - The 30 seconds for someone who arrives with less left are claimed as they arrive, so the shutdown can't come while
+    their box waits, and only that arrival gets the wait added: at most 40 seconds, once per shutdown. Locking and
+    unlocking again gets the box with the time left, and nothing more (tested).
+  - "Shutdown cancelled" is shown only if the countdown or a warning was shown to someone: otherwise it isn't news.
+  - A check-in to a hub that accepts the connection but doesn't answer can take up to its 20-second limit, so a wait
+    can last that long in that case.
+  - Two boxes can still happen: when the hub can't be reached in time, or when a parent presses Unblock while a box is
+    up. The cancelled box then goes on top, as below.
 - **Check-ins every 5 seconds when a shutdown is near:** during a countdown, and in the last minute before a deadline
   the child was warned of, failed ones included (offline, that is about a dozen tries, then the usual growing waits).
   An Unblock or extra time then reaches the agent within about 5 seconds. At one check-in every 30 seconds, an Unblock

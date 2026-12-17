@@ -67,6 +67,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     private bool _shownThisStep;
     private DateTimeOffset _now;
     private DateTimeOffset _boxUntil = DateTimeOffset.MinValue;
+    private DateTimeOffset? _owedSince;
 
     /// <summary>Shutdowns sent since the PC was switched on.</summary>
     public int Attempts { get; private set; }
@@ -89,6 +90,24 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         _pending is { Sent: false } p && (p.Deadline is null || p.At - now <= within);
 
     /// <summary>
+    /// How long a box owed to someone who just signed in or unlocked waits for the hub's answer, so it isn't out of date
+    /// (an Unblock may be on its way).
+    /// </summary>
+    public static readonly TimeSpan ArrivalWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>A plan this recent needs no fresh check-in before a box is shown.</summary>
+    public static readonly TimeSpan FreshEnough = TimeSpan.FromSeconds(2);
+
+    /// <summary>Whether the hub may be asked before a box is shown: paired, and not known to be offline.</summary>
+    public bool CanAskHub { get; set; }
+
+    /// <summary>The trusted time of the hub's last answer.</summary>
+    public DateTimeOffset HubAnsweredAt { get; set; } = DateTimeOffset.MinValue;
+
+    /// <summary>A box for someone who just arrived is waiting for the hub's answer: check in now.</summary>
+    public bool WaitingForHub { get; private set; }
+
+    /// <summary>
     /// The PC woke during a countdown, which carries on: whoever is at the screen counts as just arrived, so they get
     /// the box with the time left (and at least <see cref="MinimumNotice"/>, once).
     /// </summary>
@@ -106,6 +125,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         _failStreak = 0;
         _atScreen = null;
         _boxUntil = DateTimeOffset.MinValue;
+        _owedSince = null;
         Attempts = 0;
     }
 
@@ -124,6 +144,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         }
 
         _shownThisStep = false;
+        WaitingForHub = false;
         _now = now;
         if (!settings.Enabled)
         {
@@ -150,7 +171,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         if (_pending is { } p && (p.Deadline is null || p.Deadline != deadline))
         {
             CallOff(deadline is { } d ? $"now allowed until {clock(d)}" : "now allowed");
-            cancelled = !p.Sent && (deadline is not { } later || later > p.At);
+            cancelled = !p.Sent && p.Seen && (deadline is not { } later || later > p.At);
         }
 
         if (deadline is not { } end)
@@ -204,15 +225,18 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         var at = clock(pending.At);
         var next = thresholds.Where(w => w * 60 < secondsLeft).DefaultIfEmpty(0).Max();
         var until = pending.PutBack && pending.At > end ? pending.At - now : TimeSpan.FromSeconds(secondsLeft - (next * 60));
+        MessageResult shown;
         if (cancelled)
         {
             // One box, not two: the warning for the new end is part of the news.
-            ShowCancelled($"Shutdown cancelled. This PC can now stay on until {at}, {Minutes(secondsLeft)} from now. Save your work before then.", until);
+            shown = ShowCancelled($"Shutdown cancelled. This PC can now stay on until {at}, {Minutes(secondsLeft)} from now. Save your work before then.", until);
         }
         else
         {
-            Show($"This PC will shut down in {inTime} (at {at}). Save your work now.", until);
+            shown = Show($"This PC will shut down in {inTime} (at {at}). Save your work now.", until);
         }
+
+        _pending = pending with { Seen = pending.Seen || shown == MessageResult.Shown };
 
         report("warning", $"{inTime} warning sent (shutdown at {at})");
     }
@@ -282,20 +306,48 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     private void NoticeWhoIsAtScreen(DateTimeOffset now, EnforcementSettings settings, Func<DateTimeOffset, string> clock)
     {
         var person = messenger.WhoIsAtScreen();
-        var arrived = person is not null && person != _atScreen;
+        if (person is not null && person != _atScreen)
+        {
+            _owedSince ??= now;
+        }
+
         _atScreen = person;
-        if (!arrived || _shownThisStep || _pending is not { Sent: false } p)
+        if (person is null || _shownThisStep || _pending is not { Sent: false } p)
+        {
+            _owedSince = null; // gone again, just shown the latest, or nothing to come
+            return;
+        }
+
+        if (_owedSince is not { } since)
         {
             return;
         }
 
-        var left = (p.At - now).TotalSeconds;
-        if (left < MinimumNotice.TotalSeconds && !p.PutBack)
+        // Too little time left: the shutdown is put back to give them MinimumNotice, once per countdown. It is claimed on
+        // arrival, so it can't come while their box waits for the hub, and only that arrival gets the wait added on:
+        // locking and unlocking can't stretch it.
+        if (since == now && !p.PutBack && p.At - now < MinimumNotice)
         {
-            _pending = p = p with { At = now + MinimumNotice, PutBack = true };
-            left = MinimumNotice.TotalSeconds;
+            _pending = p = p with { At = now + MinimumNotice, PutBack = true, GraceFrom = since };
             LogPutBack(logger, clock(p.At));
         }
+
+        // The box waits (up to ArrivalWait) for the hub's answer, so it isn't out of date: the saved plan may say blocked
+        // when the hub already says unblocked. Not when the hub is known to be offline.
+        if (CanAskHub && HubAnsweredAt < since - FreshEnough && now - since < ArrivalWait)
+        {
+            WaitingForHub = true;
+            return;
+        }
+
+        _owedSince = null;
+        if (p.At - now < MinimumNotice && (!p.PutBack || p.GraceFrom == since))
+        {
+            _pending = p = p with { At = now + MinimumNotice, PutBack = true, GraceFrom = since };
+            LogPutBack(logger, clock(p.At));
+        }
+
+        var left = (p.At - now).TotalSeconds;
 
         if (left < 1)
         {
@@ -312,7 +364,8 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         // As a warning: the box closes when the next warning is due, or at the deadline.
         var next = settings.Warnings.Where(w => w > 0 && w * 60 < left).DefaultIfEmpty(0).Max();
         var inTime = left < 90 ? $"{(int)Math.Ceiling(left)} seconds" : Minutes(left);
-        Show($"This PC will shut down in {inTime} (at {clock(p.At)}). Save your work now.", TimeSpan.FromSeconds(left - (next * 60)));
+        var warned = Show($"This PC will shut down in {inTime} (at {clock(p.At)}). Save your work now.", TimeSpan.FromSeconds(left - (next * 60)));
+        _pending = p with { Seen = p.Seen || warned == MessageResult.Shown };
     }
 
     private static string Why(Reason reason) => reason switch
@@ -372,10 +425,10 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     }
 
     /// <summary>Goes on top of the old box, so it stays up at least as long as that one can.</summary>
-    private void ShowCancelled(string text, TimeSpan timeout)
+    private MessageResult ShowCancelled(string text, TimeSpan timeout)
     {
         var oldBox = _boxUntil - _now;
-        Show(text, oldBox > timeout ? oldBox : timeout);
+        return Show(text, oldBox > timeout ? oldBox : timeout);
     }
 
     private MessageResult Show(string text, TimeSpan timeout)
@@ -398,9 +451,12 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// <summary>
     /// A shutdown the agent means to send at <paramref name="At"/>: for a deadline it warned of, or (no deadline) at the
     /// end of a countdown. <paramref name="Sent"/> once it really was. <paramref name="PutBack"/> once it was put back
-    /// for someone who signed in at the last moment. <paramref name="Seen"/> once a countdown's box was shown to someone.
+    /// for someone who signed in at the last moment (<paramref name="GraceFrom"/>: when they arrived).
+    /// <paramref name="Seen"/> once its box was shown to someone: only then is a cancelled shutdown news, and only a
+    /// countdown someone saw holds back a wake.
     /// </summary>
-    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent, bool PutBack = false, bool Seen = false);
+    private sealed record Pending(
+        DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent, bool PutBack = false, bool Seen = false, DateTimeOffset? GraceFrom = null);
 
     [LoggerMessage(41, LogLevel.Information, "Cancelled the pending shutdown: {Why}")]
     private static partial void LogCancelled(ILogger logger, string why);

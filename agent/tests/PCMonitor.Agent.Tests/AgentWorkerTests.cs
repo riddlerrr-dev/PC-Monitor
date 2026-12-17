@@ -380,7 +380,8 @@ public sealed class AgentWorkerTests : IDisposable
         }
 
         var gaps = times.Zip(times.Skip(1), (a, b) => (int)Math.Round((b - a).TotalSeconds)).ToList();
-        Assert.Equal([15, 30, 60, 120, 240, 240], gaps.Take(6));
+        // Every 2 seconds for the first 10 (switched on: the saved plan may be out of date), then the usual growing waits.
+        Assert.Equal([2, 2, 2, 2, 2, 15, 30, 60, 120, 240, 240], gaps.Take(11));
         Assert.Single(_log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("Haven't reached", StringComparison.Ordinal));
 
         _hub.OnCheckin = (_, _, _) => new CheckinReply(HubStatus.Ok, null, Plan());
@@ -537,6 +538,9 @@ public sealed class AgentWorkerTests : IDisposable
         var worker = Worker();
 
         await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(0, Countdowns); // the hub may have news: it is given 10 seconds
+        _time.Advance(AgentWorker.FreshPlanWait);
+        await worker.StepAsync(CancellationToken.None);
 
         Assert.Equal(1, Countdowns);
         Assert.Empty(_hub.Events);
@@ -548,7 +552,7 @@ public sealed class AgentWorkerTests : IDisposable
         _wake.CheckInSoon(TimeSpan.Zero, "network");
         await worker.StepAsync(CancellationToken.None);
         Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes);
-        Assert.All(_hub.Events, e => Assert.Equal("2026-12-15T17:00:00Z", e.Time));
+        Assert.All(_hub.Events, e => Assert.Equal("2026-12-15T17:00:10Z", e.Time));
     }
 
     [Fact]
@@ -784,6 +788,57 @@ public sealed class AgentWorkerTests : IDisposable
     }
 
     [Fact]
+    public async Task SwitchedOnAfterAnUnblockWhileOffShowsNothing()
+    {
+        // Found on the test laptop: the saved plan still said blocked, so the countdown came before the first check-in
+        // (no network yet), then "Shutdown cancelled". Now the hub is given 10 seconds first.
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        Store.SavePlan(Plan()); // blocked
+        SaveTimeState(Start);
+        var tries = 0;
+        _hub.OnCheckin = (_, _, _) => ++tries == 1
+            ? new CheckinReply(HubStatus.Unreachable, "no network yet")
+            : new CheckinReply(HubStatus.Ok, null, AllDayPlan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+
+        var wait = await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(AgentWorker.FreshPlanRetry, wait);
+        _time.Advance(wait);
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Equal(["Dinner in 10 minutes"], _screen.Shown.Select(m => m.Text)); // the plan's message, and nothing else
+        Assert.Equal(["power_on"], EventTypes);
+    }
+
+    [Fact]
+    public async Task SigningInDuringTheCountdownChecksInFirst()
+    {
+        // The countdown started with the hub offline (shown to nobody); by the time the child signs in, the hub is back
+        // and has unblocked the PC: nothing is shown.
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        Store.SavePlan(Plan()); // blocked
+        SaveTimeState(Start);
+        HubUnreachable();
+        _screen.Result = MessageResult.NobodyThere;
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _time.Advance(AgentWorker.FreshPlanWait);
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(["power_on_outside", "shutdown_sent"], Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events.Select(e => e.Type));
+
+        HubSends(() => AllDayPlan(TrustedClock.Iso(_time.Now)));
+        _screen.Result = MessageResult.Shown; // Child signs in
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var wait = await worker.StepAsync(CancellationToken.None);
+        Assert.InRange(wait, TimeSpan.Zero, AgentWorker.FreshPlanRetry); // checks in straight away (2 seconds apart at most)
+        _time.Advance(wait);
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(_screen.Shown, m => m.Text.Contains("Shut", StringComparison.Ordinal));
+        Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ARestartWhileThePCIsOnIsNotAPowerOnButStillEnforces()
     {
         _time.Counter = TimeSpan.FromHours(2); // Windows has been up for two hours: an upgrade or a crash recovery
@@ -852,7 +907,10 @@ public sealed class AgentWorkerTests : IDisposable
         _network.IsAvailable = false;
         HubUnreachable();
 
-        await Worker().StepAsync(CancellationToken.None);
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _time.Advance(AgentWorker.FreshPlanWait);
+        await worker.StepAsync(CancellationToken.None);
 
         Assert.Equal(1, Countdowns);
         var waiting = Store.Load(StateStore.EventsFile, AgentJson.Default.EventFile, out _)!.Events;
