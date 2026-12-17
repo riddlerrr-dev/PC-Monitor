@@ -126,6 +126,9 @@ seconds, except that **the agent does the timing itself** (below):
   shows the time left, with at least 30 seconds, once (below). If the countdown ran out while the PC was asleep, the
   shutdown is sent on waking with no box: on the test laptop, woken 3 seconds before the end of the countdown, it shut
   down with no notice. That is a known limit: the child saw the countdown before putting the PC to sleep.
+  This holds only for a countdown someone saw. One shown to nobody (it started at the sign-in screen, or a Block
+  arrived while the screen was off) doesn't hold back a wake: waking is reported as a power-on and gets the full
+  countdown, as a Block that arrived while the PC was off would.
 - **A service restart isn't a power-on.** After an upgrade or a crash recovery the service starts in the middle of a
   session. If Windows has been up for 5 minutes or more, the agent logs "restarted" and reports no power-on event.
   Enforcement is as normal.
@@ -292,6 +295,14 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   end at 00:08; the agent ran now and then with no network. The screen came on at 00:07:57: one "PC turned on or woke
   from sleep outside allowed hours" event, the countdown, and the shutdown 61 seconds later. A "30 seconds" warning
   shown during standby was still up on waking, which led to showing nothing while the screen is off.
+- **Modern Standby, with nothing shown while the screen is off:** in standby from 00:24:06 with the end at 00:30. The
+  1-minute warning at 00:28:49 was counted but not shown, and the agent shut the PC down during standby at 00:29:04.
+  Switched on at 00:30:05: a power-on outside the hours and the countdown; signed in at 00:30:11 to a box saying 53
+  seconds; shut down at 00:31:05.
+- **A Block while asleep:** asleep from 00:32:42, the Block arrived at 00:32:50 and its countdown was shown to nobody.
+  The screen came on at 00:33:08: the countdown carried on (one box, 43 seconds), and an Unblock at 00:33:24 called it
+  off, but no power-on was reported for the wake. That led to the rule that only a countdown someone saw holds back a
+  wake.
 
 *Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
 Windows); a BIOS set-back; plain Safe Mode; and Windows Home.

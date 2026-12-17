@@ -74,8 +74,12 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// <summary>Whether the agent means to shut the PC down: warned of, counting down, or sent.</summary>
     public bool ShutdownPending => _pending is not null;
 
-    /// <summary>Counting down to a shutdown, or one was sent: a resume now carries on rather than starting again.</summary>
-    public bool CountingDown => _pending is { } p && (p.Deadline is null || p.Sent);
+    /// <summary>
+    /// Counting down to a shutdown someone has seen, or one was sent: a wake now carries on rather than starting again,
+    /// so sleeping can't buy time. A countdown nobody saw (it started at the sign-in screen or while the screen was off)
+    /// doesn't hold back a wake: that is reported as a power-on and gets the full countdown.
+    /// </summary>
+    public bool CountingDown => _pending is { } p && (p.Sent || (p.Deadline is null && p.Seen));
 
     /// <summary>
     /// Whether a shutdown is still to come within <paramref name="within"/> (any countdown): the agent then checks in
@@ -241,15 +245,15 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
             return; // retried; only a shutdown that was really sent counts
         }
 
-        if (seconds > 0)
-        {
-            _pending = pending;
-        }
-
         Attempts++;
         _blockSent |= reason == Reason.Blocked;
-        Show(seconds > 0 ? $"{why} Shutting down in {seconds} seconds. Save your work." : $"{why} Shutting down now.",
+        var shown = Show(seconds > 0 ? $"{why} Shutting down in {seconds} seconds. Save your work." : $"{why} Shutting down now.",
             TimeSpan.FromSeconds(seconds > 0 ? seconds : 30));
+        if (seconds > 0)
+        {
+            _pending = pending with { Seen = shown == MessageResult.Shown };
+        }
+
         var when = seconds > 0 ? $"in {seconds}s" : "immediately";
         var extra = Attempts > 1 ? $" (attempt {Attempts})" : "";
         report("shutdown_sent", $"Shutdown sent {when}, {Label(reason)}{extra}");
@@ -300,7 +304,8 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
 
         if (p.Deadline is null)
         {
-            Show($"{Why(p.Reason)} Shutting down in {(int)Math.Ceiling(left)} seconds. Save your work.", TimeSpan.FromSeconds(left));
+            var shown = Show($"{Why(p.Reason)} Shutting down in {(int)Math.Ceiling(left)} seconds. Save your work.", TimeSpan.FromSeconds(left));
+            _pending = p with { Seen = p.Seen || shown == MessageResult.Shown };
             return;
         }
 
@@ -373,13 +378,14 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         Show(text, oldBox > timeout ? oldBox : timeout);
     }
 
-    private void Show(string text, TimeSpan timeout)
+    private MessageResult Show(string text, TimeSpan timeout)
     {
         timeout = timeout < TimeSpan.FromSeconds(5) ? TimeSpan.FromSeconds(5) : timeout;
         var result = messenger.Show(text, timeout);
         _shownThisStep = true;
         _boxUntil = _now + timeout;
         LogShown(logger, text, result);
+        return result;
     }
 
     /// <summary>"5 minutes", rounded as the hub rounds (Python's round, to even), never under 1.</summary>
@@ -392,9 +398,9 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
     /// <summary>
     /// A shutdown the agent means to send at <paramref name="At"/>: for a deadline it warned of, or (no deadline) at the
     /// end of a countdown. <paramref name="Sent"/> once it really was. <paramref name="PutBack"/> once it was put back
-    /// for someone who signed in at the last moment.
+    /// for someone who signed in at the last moment. <paramref name="Seen"/> once a countdown's box was shown to someone.
     /// </summary>
-    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent, bool PutBack = false);
+    private sealed record Pending(DateTimeOffset? Deadline, DateTimeOffset At, Reason Reason, bool Sent, bool PutBack = false, bool Seen = false);
 
     [LoggerMessage(41, LogLevel.Information, "Cancelled the pending shutdown: {Why}")]
     private static partial void LogCancelled(ILogger logger, string why);

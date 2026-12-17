@@ -84,6 +84,15 @@ public sealed class AgentWorkerTests : IDisposable
         return Encoding.UTF8.GetBytes(plan.ToJsonString());
     }
 
+    /// <summary>The sample plan with an open-ended Block from <paramref name="hubTime"/>: no windows at all.</summary>
+    private static byte[] BlockedPlan(string hubTime)
+    {
+        var plan = JsonNode.Parse(Plan(hubTime))!.AsObject();
+        plan["windows"] = new JsonArray();
+        plan["backup"]!["block"]!["until"] = null;
+        return Encoding.UTF8.GetBytes(plan.ToJsonString());
+    }
+
     // ---------- the data folder ----------
 
     [Fact]
@@ -708,6 +717,36 @@ public sealed class AgentWorkerTests : IDisposable
 
         Assert.Equal("This PC is blocked right now. Shutting down in 35 seconds. Save your work.", _screen.Shown[^1].Text);
         Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes); // no second power-on
+    }
+
+    [Fact]
+    public async Task ABlockWhileAsleepDoesntHoldBackTheWake()
+    {
+        // Found on the test laptop: a Block that arrived during Modern Standby started a countdown nobody saw, and
+        // waking carried on with it, so no power-on was reported and the child had less than a minute.
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now))); // allowed until 22:00
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _wake.ScreenChanged(on: false);
+        _screen.Result = MessageResult.NobodyThere;
+
+        HubSends(() => BlockedPlan(TrustedClock.Iso(_time.Now))); // Block, while asleep
+        _time.Advance(TimeSpan.FromSeconds(30));
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Equal(["power_on", "shutdown_sent"], EventTypes);
+        _time.Advance(TimeSpan.FromSeconds(20));
+        await worker.StepAsync(CancellationToken.None);
+
+        _screen.Result = MessageResult.Shown;
+        _wake.ScreenChanged(on: true);
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Equal(["power_on", "shutdown_sent", "power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.StartsWith("PC turned on or woke from sleep while blocked", _hub.Events[2].Message, StringComparison.Ordinal);
+        Assert.Equal("This PC is blocked right now. Shutting down in 60 seconds. Save your work.", _screen.Shown[^1].Text);
+        Assert.DoesNotContain("Woke during the countdown", _log.All, StringComparison.Ordinal);
     }
 
     [Fact]

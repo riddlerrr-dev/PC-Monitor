@@ -200,6 +200,28 @@ public class EnforcerTests
     }
 
     [Fact]
+    public void OnlyACountdownSomeoneSawHoldsBackAWake()
+    {
+        // Found on the test laptop: a Block that arrived while the screen was off started a countdown nobody saw, and
+        // waking then carried on with it, with no power-on reported.
+        var now = Deadline.AddHours(1);
+        _screen.Result = MessageResult.NobodyThere;
+        NotAllowed(now);
+        Assert.False(_enforcer.CountingDown);
+
+        _screen.Result = MessageResult.Shown; // Child signs in and sees the time left
+        NotAllowed(now.AddSeconds(20));
+        Assert.True(_enforcer.CountingDown);
+    }
+
+    [Fact]
+    public void ACountdownShownAtOnceHoldsBackAWake()
+    {
+        NotAllowed(Deadline.AddHours(1));
+        Assert.True(_enforcer.CountingDown);
+    }
+
+    [Fact]
     public void SigningInAtTheLastMomentGetsThirtySecondsButOnlyOnce()
     {
         var now = Deadline.AddHours(1);
