@@ -372,6 +372,13 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   was in standby: woke" at the first look, and one "woke from sleep" event; Start → Shut down, "12 seconds off: too
   short to be a sleep", and no event; the screen off after a minute idle (sleep set to never) went into standby
   ("Idle Timeout"), so moving the touchpad 69 seconds later was a wake.
+- **Plain Safe Mode, blocked:** "started (in Safe Mode)", the saved plan loaded, "Can't listen for network changes"
+  once and no repeated starts. With no network, the countdown came after the 10-second wait for the hub, at the
+  sign-in screen; signing in got the box 10 seconds later (the box waits for the hub until it has failed for a minute),
+  with 43 seconds left; the shutdown on time. The next start, normal Windows after an Unblock, reached the hub in 4
+  seconds: "PC turned on" and no countdown.
+- **A message while nobody is signed in:** acknowledged at once as not shown ("nobody is signed in at the screen"),
+  and not shown on signing in afterwards.
 
 *Still to check:* resuming from a real Fast Startup image, and a BIOS set-back across one (a PC with one Windows: every
-start of the test laptop is a full one); plain Safe Mode; and Windows Home.
+start of the test laptop is a full one); and Windows Home.
