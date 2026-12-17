@@ -42,7 +42,8 @@ builder.Logging.AddProvider(fileLog);
 
 // The PC's clock, and a counter that setting the clock doesn't change (docs/decisions/0004-agent-enforcement.md).
 builder.Services.AddSingleton<TimeProvider, AgentTime>();
-builder.Services.AddSingleton<WakeSignal>();
+builder.Services.AddSingleton(services =>
+    new WakeSignal(TimeProvider.System, new KernelPowerLog(), services.GetRequiredService<ILogger<WakeSignal>>()));
 builder.Services.AddSingleton<IDataFolder>(new DataFolder(DataFolder.DefaultPath));
 builder.Services.AddSingleton<IHubApi, HubClient>();
 builder.Services.AddSingleton(_ => new Backoff(Random.Shared));

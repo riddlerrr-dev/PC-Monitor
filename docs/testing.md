@@ -539,7 +539,14 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
    - **Modern Standby** (`powercfg /a` lists "Standby (S0 Low Power Idle)"; the local log says "Modern Standby: waking
      is noticed by the screen turning on" at start): online, put it to sleep during allowed time, with the end of the
      allowed time a few minutes away, and wake it after the end. The countdown shows, the test hub gets "PC turned on
-     or woke from sleep outside allowed hours", and only one such event per wake.
+     or woke from sleep outside allowed hours", and only one such event per wake. Then three checks in allowed time,
+     each in the local log (debug lines):
+     - a real sleep of a minute or more: "Windows was in standby: woke", and one "PC turned on or woke from sleep";
+     - Start → Shut down (on the test laptop it dips into standby and comes back): "too short to be a sleep", and no
+       power-on event;
+     - the screen going off on its own: set **Turn off my screen** to 1 minute and **Put my device to sleep** to
+       15 minutes or more (`powercfg /change monitor-timeout-dc 1`, and `-ac`), leave it alone for 2 minutes, then move
+       the mouse: "Windows didn't go into standby … not a wake", and no power-on event. Set both back afterwards.
 
    Turn Wi-Fi on again: the test hub gets the "PC turned on…" and "Shutdown sent" events, marked "reported late",
    with the times they happened.

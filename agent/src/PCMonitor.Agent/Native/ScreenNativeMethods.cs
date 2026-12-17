@@ -34,4 +34,20 @@ internal static partial class NativeMethods
 
     [LibraryImport("powrprof.dll")]
     public static partial uint PowerSettingUnregisterNotification(IntPtr registrationHandle);
+
+    public const uint EvtQueryChannelPath = 0x1;
+    public const uint EvtQueryReverseDirection = 0x200;
+
+    /// <summary>Queries a Windows event log. Returns a handle to close with <see cref="EvtClose"/>, or zero.</summary>
+    [LibraryImport("wevtapi.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    public static partial IntPtr EvtQuery(IntPtr session, string path, string query, uint flags);
+
+    /// <summary>The next event (one asked for), waiting at most <paramref name="timeout"/> milliseconds.</summary>
+    [LibraryImport("wevtapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool EvtNext(IntPtr resultSet, uint eventsSize, out IntPtr events, uint timeout, uint flags, out uint returned);
+
+    [LibraryImport("wevtapi.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool EvtClose(IntPtr handle);
 }

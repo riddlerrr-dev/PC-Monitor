@@ -109,12 +109,23 @@ seconds, except that **the agent does the timing itself** (below):
   unreliable: it came about 6 seconds after the laptop *went into* standby, sometimes more than once, and once not at
   all. So on a PC with Modern Standby (`GetPwrCapabilities`, `AoAc`), the agent also listens for the screen turning on
   and off (`PowerSettingRegisterNotification` for `GUID_CONSOLE_DISPLAY_STATE`, with a callback, so the service needs
-  no window). The screen coming on after being off is a wake; a resume signal while the screen is off is ignored; a
-  resume and the screen coming on within 10 seconds are one wake. Other PCs use the resume signal alone, as before.
-  Waking outside the allowed hours is then a new session, as after Fast Startup: "PC turned on or woke from sleep" and
-  the countdown. On a Modern Standby PC the screen also turns off when it idles, and the PC usually goes into standby
-  then; if something kept it awake, turning the screen back on still counts as waking (a "woke" event, warnings shown
-  again). Listening can fail; the agent then logs a warning and relies on the resume signal.
+  no window). A resume signal while the screen is off is ignored; a resume and the screen coming on within 10 seconds
+  are one wake. Other PCs use the resume signal alone, as before. Waking outside the allowed hours is then a new
+  session, as after Fast Startup: "PC turned on or woke from sleep" and the countdown. Listening can fail; the agent
+  then logs a warning and relies on the resume signal.
+  - **The screen coming on is a wake only if it was off for 30 seconds or more and Windows went into standby
+    meanwhile**: Kernel-Power event 506, "The system is entering Modern Standby", read from the System log (only that
+    event; nothing about what is done on the PC). On the test laptop, Start → Shut down dips into standby for 3
+    seconds and comes back, twice or more (also with the agent stopped: it is the laptop, and a shutdown from a command
+    is unaffected), and each blink of the screen was reported as "PC turned on or woke from sleep". The screen also
+    goes off on its own when the PC is idle, without standby. Every real sleep on the laptop had event 506 ("Screen
+    Off Request") within a second of the screen going off; the shutdown dips had it too, which is why the 30 seconds
+    are needed as well. A real sleep under 30 seconds loses only its power-on event: a countdown someone saw carries
+    on, and the box shows again to whoever is at the screen.
+  - The entry may reach the log a moment after the screen comes on, so the log is looked at again for up to 10
+    seconds, and nothing is enforced meanwhile: otherwise the deadline from before the sleep could be acted on (a
+    shutdown with no notice) before the wake starts afresh with the countdown. If the log can't be read, the agent
+    logs a warning and the 30 seconds alone decide.
 - **Nothing is shown while the screen is off.** In standby the agent keeps running now and then, and boxes it showed
   were still up, out of date, on waking (with Windows not closing them at their timeout while asleep). So with the
   screen off, nobody counts as at the screen: warnings are still counted and reported, a hub message is acknowledged
@@ -329,6 +340,15 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   boxes (60 and 61 seconds). That led to taking a wake again after the check-in.
 - **A countdown seen, then sleep:** blocked at 01:21:32 with the box shown, asleep at 01:22:12, woken at 01:22:29 with
   3 seconds left: no power-on, the shutdown put back to 30 seconds with the box, and the shutdown at 01:23:00.
+- **A Block while asleep, after the fix:** asleep, Block, woken at 01:33:15: one "PC turned on or woke from sleep while
+  blocked" event, one 60-second box, and the shutdown at 01:34:16.
+- **The clock set back from `Admin`, online:** `Set-Date` 3 hours back for 45 seconds, then put right. Enforcement went
+  on by the trusted time, and the test hub got one "PC clock was wrong" event: "PC clock was changed while the PC was
+  on: it is now 3 hours behind PC Monitor's time, which it keeps using". (A test hub on an image from before this
+  change refused the event, and the agent dropped it, as designed for a rejected event.)
+- **Switched on after an Unblock while off** (the build that asks the hub first): blocked and shut down at 02:10:43,
+  then unblocked. Started at 02:12:05 with the saved plan still blocked; reached the hub 4 seconds later, inside the
+  10-second wait: "PC turned on", and no box at all on signing in.
 
 *Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
 Windows); a BIOS set-back; plain Safe Mode; and Windows Home.

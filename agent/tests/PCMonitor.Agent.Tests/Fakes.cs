@@ -44,6 +44,20 @@ internal sealed class FakeScreen : IMessenger
     public string? WhoIsAtScreen() => Result == MessageResult.NobodyThere ? null : Person;
 }
 
+/// <summary>Windows' log of Modern Standby: whether it says the PC went into standby.</summary>
+internal sealed class FakeStandbyLog : IStandbyLog
+{
+    public bool? Entered { get; set; } = true;
+
+    public List<TimeSpan> Asked { get; } = [];
+
+    public bool? EnteredStandbyWithin(TimeSpan within)
+    {
+        Asked.Add(within);
+        return Entered;
+    }
+}
+
 internal sealed class FakeNetwork : INetworkStatus
 {
     public bool IsAvailable { get; set; } = true;

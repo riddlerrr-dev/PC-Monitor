@@ -58,6 +58,9 @@ internal sealed partial class AgentWorker : BackgroundService
     /// </summary>
     public static readonly TimeSpan FreshPlanWait = TimeSpan.FromSeconds(10);
 
+    /// <summary>While a screen-on is being checked against Windows' log, the loop runs this often.</summary>
+    public static readonly TimeSpan DecidingPoll = TimeSpan.FromSeconds(1);
+
     /// <summary>While waiting for the hub's answer, a failed check-in is tried again this soon.</summary>
     public static readonly TimeSpan FreshPlanRetry = TimeSpan.FromSeconds(2);
 
@@ -278,6 +281,11 @@ internal sealed partial class AgentWorker : BackgroundService
         }
 
         var untilCheckin = _nextCheckin - Up;
+        if (_wake.Deciding)
+        {
+            return DecidingPoll; // Windows' log is looked at again soon
+        }
+
         return _pairing is null || untilCheckin > PollEvery ? PollEvery
             : untilCheckin < TimeSpan.Zero ? TimeSpan.Zero
             : untilCheckin;
@@ -1039,6 +1047,11 @@ internal sealed partial class AgentWorker : BackgroundService
         }
 
         _noPlanLogged = false;
+        if (_wake.Deciding)
+        {
+            return; // the screen came on: a wake starts afresh, so nothing is done until Windows' log says whether it was one
+        }
+
         if (_freshPlanUntil is { } fresh)
         {
             if (Up < fresh)

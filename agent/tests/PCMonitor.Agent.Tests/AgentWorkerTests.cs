@@ -16,6 +16,7 @@ public sealed class AgentWorkerTests : IDisposable
     private readonly FakeHub _hub = new();
     private readonly CapturedLog _log = new();
     private readonly ManualTime _time = new(Start);
+    private readonly FakeStandbyLog _standby = new();
     private readonly WakeSignal _wake;
     private readonly FileLog _fileLog;
     private readonly FakePower _power = new();
@@ -26,7 +27,7 @@ public sealed class AgentWorkerTests : IDisposable
     {
         _data = new FakeFolder(_folder.Path);
         _fileLog = new FileLog(_time);
-        _wake = new WakeSignal(_time);
+        _wake = new WakeSignal(_time, _standby);
     }
 
     public void Dispose()
@@ -713,13 +714,15 @@ public sealed class AgentWorkerTests : IDisposable
         var worker = Worker();
         await worker.StepAsync(CancellationToken.None); // blocked: the countdown
         _wake.ScreenChanged(on: false);
-        _time.Advance(TimeSpan.FromSeconds(25));
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await worker.StepAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromSeconds(16)); // asleep for 31 seconds
         await worker.StepAsync(CancellationToken.None);
 
         _wake.ScreenChanged(on: true);
         await worker.StepAsync(CancellationToken.None);
 
-        Assert.Equal("This PC is blocked right now. Shutting down in 35 seconds. Save your work.", _screen.Shown[^1].Text);
+        Assert.Equal("This PC is blocked right now. Shutting down in 30 seconds. Save your work.", _screen.Shown[^1].Text); // 29 left: put back to 30
         Assert.Equal(["power_on_outside", "shutdown_sent"], EventTypes); // no second power-on
     }
 
@@ -836,6 +839,57 @@ public sealed class AgentWorkerTests : IDisposable
 
         Assert.DoesNotContain(_screen.Shown, m => m.Text.Contains("Shut", StringComparison.Ordinal));
         Assert.Contains("Cancelled the pending shutdown: now allowed", _log.All, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TheScreenGoingOffOnItsOwnIsntAPowerOn()
+    {
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _standby.Entered = false; // idle: the screen goes off, Windows stays awake
+
+        _wake.ScreenChanged(on: false);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await worker.StepAsync(CancellationToken.None);
+        _wake.ScreenChanged(on: true); // the child moves the mouse
+        for (var i = 0; i < 12; i++)
+        {
+            await worker.StepAsync(CancellationToken.None);
+            _time.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        Assert.Equal(["power_on"], EventTypes);
+        Assert.False(_wake.Deciding);
+    }
+
+    [Fact]
+    public async Task NothingIsEnforcedWhileTheLogIsCheckedSoAWakeStartsAfresh()
+    {
+        // Asleep while allowed, woken after the end: the old deadline mustn't be acted on (a shutdown with no notice)
+        // before the standby reaches Windows' log and the wake starts afresh, with the countdown.
+        _time.Now = Allowed;
+        Store.SavePairing(StateStoreTests.SamplePairing());
+        HubSends(() => Plan(TrustedClock.Iso(_time.Now)));
+        var worker = Worker();
+        await worker.StepAsync(CancellationToken.None);
+        _wake.ScreenChanged(on: false);
+        _standby.Entered = false; // not in the log yet
+        _time.Advance(TimeSpan.FromHours(8)); // until 23:00, after the end at 22:00
+        _wake.ScreenChanged(on: true);
+
+        await worker.StepAsync(CancellationToken.None);
+        Assert.Empty(_power.Shutdowns);
+        Assert.Equal(0, Countdowns);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        _standby.Entered = true;
+        await worker.StepAsync(CancellationToken.None);
+
+        Assert.Empty(_power.Shutdowns);
+        Assert.Equal(["power_on", "power_on_outside", "shutdown_sent"], EventTypes);
+        Assert.Equal(1, Countdowns);
     }
 
     [Fact]
