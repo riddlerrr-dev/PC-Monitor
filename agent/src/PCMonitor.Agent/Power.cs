@@ -73,12 +73,17 @@ internal interface IMessenger
 /// Shows messages to the session at the physical screen (<see cref="SessionPicker"/>), with <c>WTSSendMessageW</c>,
 /// which Windows Home has too, as 0001 decided.
 /// </summary>
-internal sealed partial class ScreenMessenger(ISessionApi sessions, ILogger logger) : IMessenger
+internal sealed partial class ScreenMessenger(ISessionApi sessions, ILogger logger, Func<bool>? screenOff = null) : IMessenger
 {
     public const string Title = "PC Monitor";
 
     public MessageResult Show(string text, TimeSpan timeout)
     {
+        if (screenOff?.Invoke() == true)
+        {
+            return MessageResult.NobodyThere; // asleep (Modern Standby): the screen coming on shows what is due then
+        }
+
         try
         {
             var session = SessionPicker.AtScreen(sessions.ListSessions(), sessions.ConsoleSessionId());
@@ -106,6 +111,11 @@ internal sealed partial class ScreenMessenger(ISessionApi sessions, ILogger logg
 
     public string? WhoIsAtScreen()
     {
+        if (screenOff?.Invoke() == true)
+        {
+            return null;
+        }
+
         try
         {
             var session = SessionPicker.AtScreen(sessions.ListSessions(), sessions.ConsoleSessionId());

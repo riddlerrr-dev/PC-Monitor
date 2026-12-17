@@ -184,9 +184,10 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
         var pending = _pending is { } same && same.Deadline == end ? same : new Pending(end, end, Reason.OutsideHours, Sent: false);
 
         // A first warning with under MinimumNotice left (the PC was in Modern Standby, where the agent only runs now
-        // and then, or the end was set seconds away): put the shutdown back to give that long, once, as on signing in.
+        // and then, or the end was set seconds away): put the shutdown back to give whoever is at the screen that long,
+        // once, as on signing in. With nobody there, signing in later does it.
         var inTime = Minutes(secondsLeft);
-        if (secondsLeft < MinimumNotice.TotalSeconds && !pending.PutBack)
+        if (secondsLeft < MinimumNotice.TotalSeconds && !pending.PutBack && messenger.WhoIsAtScreen() is not null)
         {
             pending = pending with { At = now + MinimumNotice, PutBack = true };
             inTime = $"{(int)MinimumNotice.TotalSeconds} seconds";
@@ -209,7 +210,7 @@ internal sealed partial class Enforcer(IPower power, IMessenger messenger, Repor
             Show($"This PC will shut down in {inTime} (at {at}). Save your work now.", until);
         }
 
-        report("warning", $"{Minutes(secondsLeft)} warning sent (shutdown at {at})");
+        report("warning", $"{inTime} warning sent (shutdown at {at})");
     }
 
     private void NotAllowed(DateTimeOffset now, Reason reason, EnforcementSettings settings)

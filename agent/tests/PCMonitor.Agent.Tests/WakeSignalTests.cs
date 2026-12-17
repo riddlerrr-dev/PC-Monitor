@@ -24,6 +24,7 @@ public sealed class WakeSignalTests : IDisposable
     {
         // Found on the test laptop: Windows said "resumed" a few seconds after it went into standby, or not at all.
         _wake.ScreenChanged(on: false);
+        Assert.True(_wake.ScreenOff);
         _time.Advance(TimeSpan.FromSeconds(6));
         _wake.Resumed();
         Assert.False(_wake.TakeResumed()); // while the screen is off: ignored

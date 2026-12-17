@@ -115,6 +115,11 @@ seconds, except that **the agent does the timing itself** (below):
   the countdown. On a Modern Standby PC the screen also turns off when it idles, and the PC usually goes into standby
   then; if something kept it awake, turning the screen back on still counts as waking (a "woke" event, warnings shown
   again). Listening can fail; the agent then logs a warning and relies on the resume signal.
+- **Nothing is shown while the screen is off.** In standby the agent keeps running now and then, and boxes it showed
+  were still up, out of date, on waking (with Windows not closing them at their timeout while asleep). So with the
+  screen off, nobody counts as at the screen: warnings are still counted and reported, a hub message is acknowledged
+  as not shown, and the box that is due shows when the screen comes on. The 30-second put-back is only for someone at
+  the screen.
 - **A wake during the countdown carries on with it.** Each false resume used to start the countdown again and report
   another power-on, so sleeping during it bought another minute. Now a wake while counting down (or after the shutdown
   was sent) reports nothing and keeps the countdown's end, and whoever is at the screen counts as just arrived: the box
@@ -283,7 +288,10 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
   00:00", and no shutdown. Unblock with 8 seconds left on the countdown: cancelled, with the box. In an earlier try the
   laptop went into Modern Standby during the warnings: the agent kept running, only now and then, so the 5-minute and
   1-minute warnings came 41 and 52 seconds late, and the shutdown on time, during standby.
-- **Modern Standby** (checks 4 and 13 on the build that watches the screen): see the laptop results below.
+- **Modern Standby, waking after the end** (the build that watches the screen): in standby from 00:02:14 with the
+  end at 00:08; the agent ran now and then with no network. The screen came on at 00:07:57: one "PC turned on or woke
+  from sleep outside allowed hours" event, the countdown, and the shutdown 61 seconds later. A "30 seconds" warning
+  shown during standby was still up on waking, which led to showing nothing while the screen is off.
 
 *Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
 Windows); a BIOS set-back; plain Safe Mode; and Windows Home.

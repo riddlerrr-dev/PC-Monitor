@@ -56,7 +56,10 @@ builder.Services.AddSingleton(services =>
 });
 builder.Services.AddSingleton(services => new AgentParts(
     new WindowsPower(),
-    new ScreenMessenger(new PCMonitor.Agent.Native.WtsSessionApi(), services.GetRequiredService<ILogger<ScreenMessenger>>()),
+    new ScreenMessenger(
+        new PCMonitor.Agent.Native.WtsSessionApi(),
+        services.GetRequiredService<ILogger<ScreenMessenger>>(),
+        () => services.GetRequiredService<WakeSignal>().ScreenOff),
     new WindowsNetworkStatus(),
     services.GetRequiredService<LoopWatchdog>()));
 builder.Services.AddHostedService(services => new AgentWorker(

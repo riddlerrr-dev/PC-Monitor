@@ -266,9 +266,19 @@ public class EnforcerTests
 
         Assert.Equal(("This PC will shut down in 30 seconds (at 21:00). Save your work now.", TimeSpan.FromSeconds(30)), _screen.Shown[^1]);
         Assert.Contains("put the shutdown back to 21:00", _log.All, StringComparison.Ordinal);
+        Assert.Equal("30 seconds warning sent (shutdown at 21:00)", _events[^1].Message); // as the box says
         NotAllowed(Deadline.AddSeconds(20));
         Assert.Empty(_power.Shutdowns);
         NotAllowed(Deadline.AddSeconds(22));
+        Assert.Single(_power.Shutdowns);
+    }
+
+    [Fact]
+    public void WithNobodyAtTheScreenALastMomentWarningPutsNothingBack()
+    {
+        _screen.Result = MessageResult.NobodyThere; // for example the screen is off, in Modern Standby
+        Allowed(Deadline.AddSeconds(-8));
+        NotAllowed(Deadline);
         Assert.Single(_power.Shutdowns);
     }
 

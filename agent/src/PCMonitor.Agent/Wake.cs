@@ -27,6 +27,21 @@ internal sealed class WakeSignal(TimeProvider time) : IDisposable
     }
 
     /// <summary>
+    /// Whether the screen is off (only known with Modern Standby): then nobody can read a box, and one shown would
+    /// still be there, out of date, on waking.
+    /// </summary>
+    public bool ScreenOff
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _screenOff;
+            }
+        }
+    }
+
+    /// <summary>
     /// The PC has resumed from sleep or Fast Startup: enforcement starts a new session (#17), and it checks in at once.
     /// Kept apart from the check-in request, so a resume is never lost when several requests become one. While the
     /// screen is off (Modern Standby) a resume is ignored: Windows reports one a few seconds after the PC goes into

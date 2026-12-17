@@ -73,6 +73,16 @@ public class SessionPickerTests
     }
 
     [Fact]
+    public void WithTheScreenOffNothingIsShownAndNobodyIsThere()
+    {
+        // Found on the test laptop: boxes shown during Modern Standby were still up, out of date, on waking.
+        var api = new FakeSessionApi([Services, new SessionInfo(1, SessionState.Active, "Child")], console: 1, locked: false);
+        var messenger = new ScreenMessenger(api, new CapturedLog(), () => true);
+        Assert.Equal(MessageResult.NobodyThere, messenger.Show("This PC will shut down in 5 minutes", TimeSpan.FromMinutes(4)));
+        Assert.Null(messenger.WhoIsAtScreen());
+    }
+
+    [Fact]
     public void WhoIsAtScreenIsNobodyAtTheSignInScreen()
     {
         var api = new FakeSessionApi([Services, new SessionInfo(1, SessionState.Connected, "")], console: 1, locked: false);
