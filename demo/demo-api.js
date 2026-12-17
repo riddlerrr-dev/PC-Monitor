@@ -31,12 +31,14 @@
     "message_sent": "Message sent",
     "agent_paired": "PC paired",
     "agent_unpaired": "PC unpaired",
-    "pairing_code_cancelled": "Pairing code cancelled"
+    "pairing_code_cancelled": "Pairing code cancelled",
+    "clock_wrong": "PC clock was wrong"
   }/*END*/;
   const EVENT_CATEGORIES = /*EVENT_CATEGORIES*/{
     "warning": "enforcement",
     "shutdown_sent": "enforcement",
     "power_on_outside": "enforcement",
+    "clock_wrong": "enforcement",
     "block_on": "changes",
     "block_off": "changes",
     "extension": "changes",

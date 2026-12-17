@@ -218,9 +218,10 @@ You can also run your own ntfy server in Docker and add an access token.
 ## 5. Pairing the PC Monitor app
 
 The PC Monitor app for Windows is being built (see the Roadmap). It will replace SSH and keep enforcing the schedule
-when the PC is offline. The hub's side is ready. On the PC, the app's service can pair, check in and keep a copy of
-the allowed times, but it doesn't enforce them yet, and until the installer is ready it is only installed on a test
-laptop ([docs/testing.md](docs/testing.md)):
+when the PC is offline. The hub's side is ready. On the PC, the app's service pairs, checks in, and enforces the
+allowed times itself, with or without the network: warnings, the countdown, shutdown and messages. Until the
+installer is ready it is only installed on a test laptop ([docs/testing.md](docs/testing.md)); your PC is still
+controlled over SSH:
 
 1. In **Settings → Paired PC** (admins only), press **Pair a PC**. A 6-digit code appears. It works once, lasts 10
    minutes, and is cancelled after 5 wrong tries.
@@ -238,6 +239,10 @@ How it works, briefly (the details are in [docs/decisions/0002-agent-api.md](doc
   taken into account), the warning settings, a weekly backup schedule for when it can't reach the hub, and any
   messages to show. It reports events such as warnings and shutdowns, including ones from while it was offline,
   which the event log marks "reported late".
+- The app doesn't trust the PC's own clock. It counts on from the hub's time, so changing the clock doesn't give extra
+  time. If the clock was set back while the PC was off (or the clock battery is flat), the PC counts as outside its
+  allowed hours until it reaches the hub, and the log shows "PC clock was wrong". Details are in
+  [docs/decisions/0004-agent-enforcement.md](docs/decisions/0004-agent-enforcement.md).
 - Only these things are sent to the PC: never the ntfy settings or who changed what.
 
 **Back up the `data/` folder.** It holds the hub's key. If it's lost, the hub makes a new key and every PC has to be

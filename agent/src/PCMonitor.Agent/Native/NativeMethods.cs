@@ -6,6 +6,12 @@ namespace PCMonitor.Agent.Native;
 internal static partial class NativeMethods
 {
     public const int WtsUserName = 5; // WTS_INFO_CLASS.WTSUserName
+    public const int WtsSessionInfoEx = 25; // WTS_INFO_CLASS.WTSSessionInfoEx: a WTSINFOEXW
+
+    // WTSINFOEXW: DWORD Level, then the union of WTSINFOEX_LEVEL1_W, 8-byte aligned (it holds LARGE_INTEGERs):
+    // ULONG SessionId (8), WTS_CONNECTSTATE_CLASS SessionState (12), LONG SessionFlags (16).
+    public const int WtsInfoExSessionFlagsOffset = 16;
+    public const int WtsSessionStateLock = 0; // WTS_SESSIONSTATE_LOCK (on Windows 7 the values were swapped)
 
     public const uint MbOk = 0x0;
     public const uint MbIconInformation = 0x40;

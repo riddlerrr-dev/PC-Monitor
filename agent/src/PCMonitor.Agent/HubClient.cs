@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
@@ -33,6 +34,9 @@ internal enum HubStatus
     /// <summary>429: too many wrong codes from this address.</summary>
     TooManyTries,
 
+    /// <summary>404: for an acknowledgement, the hub has no such command for this PC (any more).</summary>
+    NotFound,
+
     /// <summary>The server's key isn't the pinned one. Nothing was sent on that connection.</summary>
     WrongKey,
 
@@ -51,6 +55,9 @@ internal sealed record PairReply(HubStatus Status, string? Why = null, long Agen
 
 internal sealed record CheckinReply(HubStatus Status, string? Why = null, byte[]? Plan = null);
 
+/// <param name="Results">On <see cref="HubStatus.Ok"/>, the hub's answer for each event it was sent.</param>
+internal sealed record EventsReply(HubStatus Status, string? Why = null, IReadOnlyList<EventResult>? Results = null);
+
 /// <summary>The hub's agent API (docs/decisions/0002-agent-api.md), behind an interface so the worker can be tested.</summary>
 internal interface IHubApi
 {
@@ -59,6 +66,12 @@ internal interface IHubApi
 
     /// <summary>Checks in; on <see cref="HubStatus.Ok"/> the reply is the plan, exactly as received.</summary>
     Task<CheckinReply> CheckinAsync(HubAddress hub, string pin, string token, CheckinBody body, CancellationToken cancellationToken);
+
+    /// <summary>Sends a batch of at most 100 events.</summary>
+    Task<EventsReply> SendEventsAsync(HubAddress hub, string pin, string token, IReadOnlyList<AgentEvent> events, CancellationToken cancellationToken);
+
+    /// <summary>Acknowledges a command: <c>shown</c> or <c>not_shown</c>.</summary>
+    Task<HubStatus> AckAsync(HubAddress hub, string pin, string token, long commandId, string result, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -68,12 +81,17 @@ internal interface IHubApi
 /// clock still reaches its hub. The check runs inside the TLS handshake, so with the wrong key nothing is sent.</item>
 /// <item>TLS 1.2 or 1.3; no proxy (the hub is on the home network); no redirects; no cookies.</item>
 /// <item>Time limits on connecting and on the whole call, and a size limit on replies.</item>
+/// <item>A connection idle for <see cref="ReuseWithin"/> isn't used again, well before the hub closes it (uvicorn
+/// closes idle connections after 5 seconds). The calls of one pass share a connection; the next check-in opens its
+/// own. Reusing one just as the hub closed it failed the call ("ResponseEnded"), found on the test laptop with
+/// check-ins every 5 seconds.</item>
 /// </list>
 /// </summary>
 internal sealed partial class HubClient : IHubApi, IDisposable
 {
     public static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
     public static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(20);
+    public static readonly TimeSpan ReuseWithin = TimeSpan.FromSeconds(2);
     public const int MaxReplyBytes = 256 * 1024;
     public const int MaxHeaderKilobytes = 16;
 
@@ -133,6 +151,48 @@ internal sealed partial class HubClient : IHubApi, IDisposable
         return new CheckinReply(status, why, status == HubStatus.Ok ? reply : null);
     }
 
+    public async Task<EventsReply> SendEventsAsync(
+        HubAddress hub, string pin, string token, IReadOnlyList<AgentEvent> events, CancellationToken cancellationToken)
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(new EventsBody(events), AgentJson.Default.EventsBody);
+        var (status, why, reply) = await PostPinnedAsync(hub, pin, token, "/agent/v1/events", json, cancellationToken)
+            .ConfigureAwait(false);
+        if (status != HubStatus.Ok)
+        {
+            return new EventsReply(status, why);
+        }
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize(reply, AgentJson.Default.EventsReplyBody);
+            return parsed is null
+                ? new EventsReply(HubStatus.BadReply, "the reply to the events wasn't understood")
+                : new EventsReply(HubStatus.Ok, null, parsed.Results);
+        }
+        catch (JsonException)
+        {
+            return new EventsReply(HubStatus.BadReply, "the reply to the events wasn't understood");
+        }
+    }
+
+    public async Task<HubStatus> AckAsync(
+        HubAddress hub, string pin, string token, long commandId, string result, CancellationToken cancellationToken)
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(new AckBody(result), AgentJson.Default.AckBody);
+        var path = string.Create(CultureInfo.InvariantCulture, $"/agent/v1/commands/{commandId}/ack");
+        var (status, _, _) = await PostPinnedAsync(hub, pin, token, path, json, cancellationToken).ConfigureAwait(false);
+        return status;
+    }
+
+    private Task<(HubStatus Status, string? Why, byte[] Reply)> PostPinnedAsync(
+        HubAddress hub, string pin, string token, string path, byte[] json, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(hub);
+        var connection = Connection(hub, pin);
+        connection.Tls.WrongKeySeen = false;
+        return PostAsync(connection.Client, hub, path, json, token, () => connection.Tls.WrongKeySeen, cancellationToken);
+    }
+
     /// <summary>The check-in connection pool, rebuilt whenever the address or the pin changes.</summary>
     private CheckinConnection Connection(HubAddress hub, string pin)
     {
@@ -159,7 +219,7 @@ internal sealed partial class HubClient : IHubApi, IDisposable
         ConnectTimeout = ConnectTimeout,
         MaxConnectionsPerServer = maxConnections,
         MaxResponseHeadersLength = MaxHeaderKilobytes,
-        PooledConnectionIdleTimeout = TimeSpan.FromSeconds(45),
+        PooledConnectionIdleTimeout = ReuseWithin,
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         SslOptions = new SslClientAuthenticationOptions
         {
@@ -211,6 +271,8 @@ internal sealed partial class HubClient : IHubApi, IDisposable
                     return (HubStatus.Conflict, "HTTP 409", []);
                 case HttpStatusCode.TooManyRequests:
                     return (HubStatus.TooManyTries, "HTTP 429", []);
+                case HttpStatusCode.NotFound:
+                    return (HubStatus.NotFound, "HTTP 404", []);
                 default:
                     return (HubStatus.BadReply, $"HTTP {(int)response.StatusCode}", []);
             }

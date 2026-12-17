@@ -65,6 +65,7 @@ EVENT_TYPES = {
     "agent_paired": "PC paired",
     "agent_unpaired": "PC unpaired",
     "pairing_code_cancelled": "Pairing code cancelled",
+    "clock_wrong": "PC clock was wrong",
 }
 
 # What each event is about, which decides where it appears in the graph and who sees it.
@@ -73,6 +74,7 @@ EVENT_CATEGORIES: dict[str, str] = {
     "warning": "enforcement",
     "shutdown_sent": "enforcement",
     "power_on_outside": "enforcement",
+    "clock_wrong": "enforcement",
     "block_on": "changes",
     "block_off": "changes",
     "extension": "changes",

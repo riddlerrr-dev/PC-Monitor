@@ -3,6 +3,8 @@
 - **Status:** accepted 2026-12-16 (approved with the plan for #16).
 - **Issue:** #16. **Builds on:** 0001 ("Runs as a service", "Data folder", "Fast Startup") and 0002 (pairing,
   pinning). **Used by:** #17 (enforces from the saved plan), #18, #19 (the installer reuses the pairing request).
+- **Changed by 0004 (#17):** step 4 of the lockdown keeps files that pass the owner rule; every file read must pass
+  it; the lockdown is checked again every 30 seconds and before a pairing request is used. Marked below.
 
 ## Context
 
@@ -23,6 +25,9 @@ without giving a standard user a way to do it.
 | `plan.previous.json` | The plan before it, used if `plan.json` can't be read |
 | `pair-request.json` | An administrator's request (below), deleted as soon as the agent reads it |
 | `pair-result.json` | The agent's answer to a request; never holds the token or the code |
+| `time.json` | The trusted time, whether the clock was found set back, and the hub's time zone offset (#17, 0004) |
+| `events.json` | Events waiting for the hub (#17, 0004) |
+| `shown.json` | Hub messages already shown or found nobody to show to, until they expire (#17, 0004) |
 | `logs\agent.log` | The local log: 1 MB per file, 5 files kept |
 
 **Locking it down, at every start, before anything in it is read:**
@@ -36,10 +41,17 @@ without giving a standard user a way to do it.
 2. **It is trusted only if** it is already owned by Administrators with a protected DACL giving SYSTEM and
    Administrators full control and nobody else anything (`O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`).
 3. The owner and DACL are set anyway, using the backup, restore and take-ownership privileges, then read back.
-4. **If it wasn't trusted, everything in it is deleted**, rather than having its permissions reset. Anything there
-   was put there by someone else: a planted `pairing.json` would point the agent at the child's own "hub", and a
-   planted plan or request would be acted on. The walk never follows links. Links are deleted as links, and files
-   are deleted by name only, so a hard link's other names, such as a system file, are untouched.
+4. **If it wasn't trusted, everything in it that breaks the owner rule is deleted** (changed by 0004): only real
+   files with one name, owned by SYSTEM or Administrators, are kept, and they get the locked permissions. So are
+   the `logs` folder, if owned by one of those, and the files in it that pass the same rule. A standard user can't
+   make a file owned by either, so anything they planted goes: a planted `pairing.json` would point the agent at
+   the child's own "hub", and a planted plan or request would be acted on. (#16 deleted everything. That also
+   threw away the agent's own pairing whenever the folder had merely been loosened.) The walk never follows links.
+   Links are deleted as links, and files are deleted by name only, so a hard link's other names, such as a system
+   file, are untouched.
+5. **While running** (0004), the lockdown is checked again on a handle every 30 seconds and before a pairing
+   request is used. A loosened folder is locked again without deleting anything, and any of the agent's files
+   that is missing or breaks the owner rule is written back from memory.
 
 **A failed lockdown never stops the service.** Exiting would only start a crash loop: Windows keeps repeating the last
 restart action, so the service would start and stop every 5 seconds without ever doing anything (the test laptop
@@ -66,7 +78,9 @@ backup slot.
 ### Pairing on the PC: a request in the locked folder
 
 An administrator runs `pair.ps1`, which checks the folder is locked down, then writes `pair-request.json`
-(`{id, action, host, port, code}`) to a temporary file and moves it into place. The agent looks every 2 seconds. It
+(`{id, action, host, port, code}`) to a temporary file, makes Administrators its owner, and moves it into place.
+The agent looks every 2 seconds. It uses a request only if the folder is still locked and the file passes the owner
+rule (0004); otherwise it deletes it unread. It
 reads and deletes the request at once, so the code doesn't stay on disk, then acts and writes `pair-result.json`.
 Only administrators and SYSTEM can write to the folder, so a standard user has no way to start pairing. The
 installer (#19) writes the same request.
@@ -121,7 +135,7 @@ the token, the code or a reply from the hub.
   `message.txt` and `show-message.ps1` into this folder and runs them as the signed-in user. A locked folder refuses
   that user, and an untrusted folder is emptied. The test laptop is Pro (it uses `msg`), so #16 isn't affected, but
   the real PC must move from SSH to the agent in one go (#18).
-- The agent never trusts a folder it didn't lock, so reinstalling over an old, unlocked folder starts afresh: it has
-  to be paired again.
+- The agent never trusts a folder it didn't lock. Reinstalling over an old folder keeps only the files the old agent
+  (or an administrator) wrote; anything else is deleted.
 - The service can be running but unable to work (lockdown failing). That is visible in the event log, and to the hub
   as missed check-ins.

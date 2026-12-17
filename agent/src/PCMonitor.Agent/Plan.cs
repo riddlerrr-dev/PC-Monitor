@@ -60,7 +60,7 @@ internal sealed record PlanBlock
     public required string? Until { get; init; }
 }
 
-/// <summary>A command for the PC. #16 only keeps them in the saved plan; #17 shows messages and acknowledges them.</summary>
+/// <summary>A command for the PC: only <c>message</c> so far, shown once and acknowledged (#17).</summary>
 internal sealed record PlanCommand
 {
     public required long Id { get; init; }
@@ -152,14 +152,29 @@ internal static partial class PlanCheck
         }
 
         var backup = plan.Backup;
-        if (string.IsNullOrWhiteSpace(backup.TimeZone) || backup.TimeZone.Length > 64)
+        // The name only: whether Windows can find the zone isn't checked here. The windows are in UTC and the zone is
+        // only for the backup, so a plan is never refused for it (#17); AllowedTimes falls back to a fixed offset.
+        if (backup.TimeZone.Length > 64 || !ZonePattern().IsMatch(backup.TimeZone))
         {
-            return Bad("the backup has no time zone");
+            return Bad("the backup's time zone isn't a time zone name");
         }
 
         if (Days.Any(d => !backup.Schedule.ContainsKey(d)))
         {
             return Bad("the backup schedule doesn't have all seven days");
+        }
+
+        foreach (var day in Days)
+        {
+            if (RuleProblem(backup.Schedule[day]) is { } problem)
+            {
+                return Bad($"the backup's rule for {day} {problem}");
+            }
+        }
+
+        if (RuleProblem(new PlanRule { Mode = backup.Holiday.Mode, Start = backup.Holiday.Start, End = backup.Holiday.End }) is { } holidayProblem)
+        {
+            return Bad($"the backup's holiday rule {holidayProblem}");
         }
 
         if (backup.Holiday.Until is { } until && !DateOnly.TryParseExact(
@@ -184,6 +199,12 @@ internal static partial class PlanCheck
         return new PlanCheckResult(plan, null);
     }
 
+    /// <summary>What is wrong with a backup rule: a mode policy.py knows and two HH:MM times, or null if nothing.</summary>
+    private static string? RuleProblem(PlanRule rule) =>
+        rule.Mode is not ("window" or "all" or "none") ? "has an unknown mode"
+        : !HmPattern().IsMatch(rule.Start) || !HmPattern().IsMatch(rule.End) ? "has a time that isn't HH:MM"
+        : null;
+
     /// <summary>Parses an ISO 8601 time in UTC, written with <c>Z</c> as the hub does.</summary>
     public static bool TryUtc(string? text, out DateTimeOffset value)
     {
@@ -197,4 +218,71 @@ internal static partial class PlanCheck
 
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?Z\z")]
     private static partial Regex UtcPattern();
+
+    [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d\z")]
+    private static partial Regex HmPattern();
+
+    // IANA names such as Europe/London, America/Argentina/Buenos_Aires, Etc/GMT+5 or UTC.
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}\z")]
+    private static partial Regex ZonePattern();
+}
+
+/// <summary>
+/// What changed between two plans, for the log. A new plan comes at every check-in, but its <c>hub_time</c> and horizon
+/// always move on, so those don't count, and nor do commands. Windows are compared only over the stretch both plans
+/// cover (from the new hub time to the old horizon), as windows drop off the start and are added at the end every day.
+/// </summary>
+internal static class PlanChanges
+{
+    /// <summary>The parts that changed, in plain words, or null if nothing that matters did.</summary>
+    public static string? Describe(Plan old, Plan plan)
+    {
+        ArgumentNullException.ThrowIfNull(old);
+        ArgumentNullException.ThrowIfNull(plan);
+        var parts = new List<string>();
+        if (PlanCheck.TryUtc(plan.HubTime, out var from) && PlanCheck.TryUtc(old.Horizon, out var to)
+            && !Clip(old.Windows, from, to).SequenceEqual(Clip(plan.Windows, from, to)))
+        {
+            parts.Add("the allowed times");
+        }
+
+        if (!old.Warnings.SequenceEqual(plan.Warnings))
+        {
+            parts.Add("the warnings");
+        }
+
+        if (old.GraceSeconds != plan.GraceSeconds)
+        {
+            parts.Add("the countdown");
+        }
+
+        if (old.EnforcementEnabled != plan.EnforcementEnabled)
+        {
+            parts.Add(plan.EnforcementEnabled ? "enforcement resumed" : "enforcement paused");
+        }
+
+        if (JsonSerializer.Serialize(old.Backup, AgentJson.Default.PlanBackup)
+            != JsonSerializer.Serialize(plan.Backup, AgentJson.Default.PlanBackup))
+        {
+            parts.Add("the weekly backup");
+        }
+
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    private static IEnumerable<(DateTimeOffset, DateTimeOffset)> Clip(IEnumerable<PlanWindow> windows, DateTimeOffset from, DateTimeOffset to)
+    {
+        foreach (var w in windows)
+        {
+            if (PlanCheck.TryUtc(w.Start, out var start) && PlanCheck.TryUtc(w.End, out var end))
+            {
+                var s = start < from ? from : start;
+                var e = end > to ? to : end;
+                if (s < e)
+                {
+                    yield return (s, e);
+                }
+            }
+        }
+    }
 }

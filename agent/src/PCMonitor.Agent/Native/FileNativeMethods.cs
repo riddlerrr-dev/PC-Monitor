@@ -19,7 +19,12 @@ internal static partial class NativeMethods
     public const uint FileShareRead = 0x1;
     public const uint FileShareWrite = 0x2;
     public const uint FileShareDelete = 0x4;
+    public const uint CreateNew = 1;
     public const uint OpenExisting = 3;
+    public const uint GenericRead = 0x8000_0000;
+    public const uint GenericWrite = 0x4000_0000;
+    public const uint FileAttributeNormal = 0x80;
+    public const uint FileFlagWriteThrough = 0x8000_0000;
 
     // Flags: open the link itself rather than what it points to; allow folders, and use backup and restore rights.
     public const uint FileFlagOpenReparsePoint = 0x0020_0000;
@@ -52,6 +57,7 @@ internal static partial class NativeMethods
     // Errors
     public const int ErrorFileNotFound = 2;
     public const int ErrorPathNotFound = 3;
+    public const int ErrorAccessDenied = 5;
     public const int ErrorAlreadyExists = 183;
     public const int ErrorInsufficientBuffer = 122;
     public const int ErrorNotAllAssigned = 1300;

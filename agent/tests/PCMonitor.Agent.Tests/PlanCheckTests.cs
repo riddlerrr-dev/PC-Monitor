@@ -192,4 +192,98 @@ public class PlanCheckTests
         var problem = Check(plan).Problem!;
         Assert.DoesNotContain("secret-looking-value", problem, StringComparison.Ordinal);
     }
+    [Theory]
+    [InlineData("Nowhere/Made_Up")]
+    [InlineData("Etc/GMT+5")]
+    public void AZoneWindowsCantFindIsStillAccepted(string zone)
+    {
+        // The windows are in UTC; the zone only matters for the backup, which falls back to a fixed offset.
+        var plan = Sample();
+        plan["backup"]!["time_zone"] = zone;
+        Assert.True(Check(plan).Ok, Check(plan).Problem);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("../../etc")]
+    [InlineData("Europe/London; rm")]
+    public void ATimeZoneThatIsntANameIsRefused(string zone)
+    {
+        var plan = Sample();
+        plan["backup"]!["time_zone"] = zone;
+        AssertRefused(plan, "isn't a time zone name");
+    }
+
+    [Theory]
+    [InlineData("mode", "sometimes", "has an unknown mode")]
+    [InlineData("start", "24:00", "has a time that isn't HH:MM")]
+    [InlineData("start", "9:00", "has a time that isn't HH:MM")]
+    [InlineData("end", "21:60", "has a time that isn't HH:MM")]
+    [InlineData("end", "21:00\n", "has a time that isn't HH:MM")]
+    public void ABadBackupRuleIsRefused(string field, string value, string because)
+    {
+        var plan = Sample();
+        plan["backup"]!["schedule"]!["wed"]![field] = value;
+        AssertRefused(plan, $"rule for wed {because}");
+
+        plan = Sample();
+        plan["backup"]!["holiday"]![field] = value;
+        AssertRefused(plan, $"holiday rule {because}");
+    }
+
+    [Theory]
+    [InlineData("all")]
+    [InlineData("none")]
+    public void EveryModeThePolicyKnowsIsAccepted(string mode)
+    {
+        var plan = Sample();
+        plan["backup"]!["schedule"]!["sun"]!["mode"] = mode;
+        plan["backup"]!["holiday"]!["mode"] = mode;
+        Assert.True(Check(plan).Ok, Check(plan).Problem);
+    }
+
+    [Fact]
+    public void ABadHolidayDateOrBlockTimeIsRefused()
+    {
+        var plan = Sample();
+        plan["backup"]!["holiday"]!["until"] = "20/12/2026";
+        AssertRefused(plan, "holiday.until isn't a date");
+        plan = Sample();
+        plan["backup"]!["block"]!["until"] = "2026-12-16T13:00:00+01:00";
+        AssertRefused(plan, "block.until isn't a UTC time");
+    }
+}
+
+/// <summary>"Plan changed" is logged only when something that matters changed, not at every check-in.</summary>
+public class PlanChangesTests
+{
+    private static Plan Parse(JsonNode node) => PlanCheck.Validate(Encoding.UTF8.GetBytes(node.ToJsonString())).Plan!;
+
+    private static JsonObject Sample() => JsonNode.Parse(TestFiles.SamplePlan())!.AsObject();
+
+    [Fact]
+    public void TheNextCheckInsPlanIsNoChange()
+    {
+        // An hour later: the hub time and horizon have moved on, a window has appeared at the end, commands differ.
+        var later = Sample();
+        later["hub_time"] = "2026-12-15T18:00:00Z";
+        later["horizon"] = "2027-01-12T18:00:00Z";
+        later["windows"]!.AsArray().Add(new JsonObject { ["start"] = "2027-01-12T17:30:00Z", ["end"] = "2027-01-12T18:00:00Z" });
+        later["commands"] = new JsonArray();
+        Assert.Null(PlanChanges.Describe(Parse(Sample()), Parse(later)));
+    }
+
+    [Fact]
+    public void ChangesAreNamed()
+    {
+        var changed = Sample();
+        changed["windows"]![0]!["end"] = "2026-12-16T21:00:00Z"; // an hour less
+        changed["warnings"] = new JsonArray(10, 1);
+        changed["grace_seconds"] = 90;
+        changed["enforcement_enabled"] = false;
+        changed["backup"]!["block"]!["active"] = false;
+        Assert.Equal(
+            "the allowed times, the warnings, the countdown, enforcement paused, the weekly backup",
+            PlanChanges.Describe(Parse(Sample()), Parse(changed)));
+    }
 }

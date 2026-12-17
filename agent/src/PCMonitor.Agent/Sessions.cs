@@ -26,8 +26,14 @@ internal interface ISessionApi
 
     IReadOnlyList<SessionInfo> ListSessions();
 
-    /// <summary>Shows a message box in a session without waiting for it to be closed. Returns the Win32 error, or 0.</summary>
-    int SendMessage(uint sessionId, string title, string message);
+    /// <summary>Whether the session's screen is locked. False if Windows can't say.</summary>
+    bool IsLocked(uint sessionId);
+
+    /// <summary>
+    /// Shows a message box in a session without waiting for it to be closed; it closes itself after
+    /// <paramref name="timeoutSeconds"/>. Returns the Win32 error, or 0.
+    /// </summary>
+    int SendMessage(uint sessionId, string title, string message, int timeoutSeconds);
 }
 
 /// <summary>

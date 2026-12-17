@@ -57,6 +57,69 @@ internal sealed record PairReplyBody
 
 internal sealed record CheckinBody(string Version, string Clock);
 
+/// <summary>What the agent knows about the time, in <c>time.json</c> (docs/decisions/0004-agent-enforcement.md).</summary>
+internal sealed record TimeState
+{
+    /// <summary>The trusted time when this was saved, in UTC.</summary>
+    public required string Trusted { get; init; }
+
+    /// <summary>The PC's clock was found set back; it counts as not allowed until it reaches the hub.</summary>
+    public required bool SetBack { get; init; }
+
+    /// <summary>The backup's time zone, and its offset from UTC at the plan's horizon, for when Windows can't find it.</summary>
+    public string? ZoneName { get; init; }
+
+    public int? ZoneOffsetMinutes { get; init; }
+}
+
+/// <summary>Something that happened, for the hub. Kept in <c>events.json</c> until the hub has it.</summary>
+internal sealed record AgentEvent
+{
+    public required string Id { get; init; }
+    public required string Type { get; init; }
+
+    /// <summary>The trusted time it happened, in UTC.</summary>
+    public required string Time { get; init; }
+
+    public required string Message { get; init; }
+}
+
+internal sealed record EventFile
+{
+    public required IReadOnlyList<AgentEvent> Events { get; init; }
+}
+
+/// <summary>A message from the hub that was shown (or not), kept until it expires so it is never shown twice.</summary>
+internal sealed record ShownCommand
+{
+    public required long Id { get; init; }
+
+    /// <summary><c>shown</c> or <c>not_shown</c>, as acknowledged to the hub.</summary>
+    public required string Result { get; init; }
+
+    public required string ExpiresAt { get; init; }
+}
+
+internal sealed record ShownFile
+{
+    public required IReadOnlyList<ShownCommand> Shown { get; init; }
+}
+
+internal sealed record EventsBody(IReadOnlyList<AgentEvent> Events);
+
+internal sealed record EventResult
+{
+    public required string Id { get; init; }
+    public required string Status { get; init; }
+}
+
+internal sealed record EventsReplyBody
+{
+    public required IReadOnlyList<EventResult> Results { get; init; }
+}
+
+internal sealed record AckBody(string Result);
+
 /// <summary>
 /// JSON for everything the agent reads and writes, generated at build time because Native AOT allows no reflection.
 /// Names are snake_case as in the hub's API, unknown fields are ignored, and a null where a value is required is an
@@ -73,4 +136,10 @@ internal sealed record CheckinBody(string Version, string Clock);
 [JsonSerializable(typeof(PairBody))]
 [JsonSerializable(typeof(PairReplyBody))]
 [JsonSerializable(typeof(CheckinBody))]
+[JsonSerializable(typeof(TimeState))]
+[JsonSerializable(typeof(EventFile))]
+[JsonSerializable(typeof(ShownFile))]
+[JsonSerializable(typeof(EventsBody))]
+[JsonSerializable(typeof(EventsReplyBody))]
+[JsonSerializable(typeof(AckBody))]
 internal sealed partial class AgentJson : JsonSerializerContext;

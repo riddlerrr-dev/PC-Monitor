@@ -15,6 +15,24 @@ internal sealed record LockdownResult(bool Ok, bool WasTrusted, int Removed, str
     public static LockdownResult Failed(string problem) => new(false, false, 0, problem);
 }
 
+/// <summary>What <see cref="IDataFolder.Verify"/> found.</summary>
+internal enum FolderState
+{
+    /// <summary>Still locked down exactly as it should be.</summary>
+    Locked,
+
+    /// <summary>Its owner or permissions had changed, and have been set back. Its files were kept.</summary>
+    Relocked,
+
+    /// <summary>It is gone, or no longer a real folder (a link): it needs the full lockdown, and everything saving again.</summary>
+    Replaced,
+
+    /// <summary>It couldn't be checked or locked; see the problem.</summary>
+    Failed,
+}
+
+internal sealed record FolderCheck(FolderState State, string? Problem = null);
+
 /// <summary>The agent's data folder, behind an interface so the worker can be tested without changing permissions.</summary>
 internal interface IDataFolder
 {
@@ -22,6 +40,12 @@ internal interface IDataFolder
 
     /// <summary>Locks the folder down. Never throws: a failure is returned, and the caller tries again later.</summary>
     LockdownResult Secure();
+
+    /// <summary>
+    /// Checks, on a handle, that the folder is still a real folder locked down exactly as it should be, and sets its
+    /// owner and permissions back if they have changed. Never deletes anything, and never throws.
+    /// </summary>
+    FolderCheck Verify();
 }
 
 /// <summary>
@@ -35,12 +59,15 @@ internal interface IDataFolder
 /// <item>It is trusted only if it is already owned by Administrators with the protected SYSTEM and Administrators
 /// only DACL.</item>
 /// <item>The owner and DACL are set anyway, then read back.</item>
-/// <item>If it wasn't trusted, everything in it is deleted: anything there was put there by someone else, and a
-/// planted <c>pairing.json</c> would point the agent at another hub. Links are deleted as links and files as names
-/// (a hard link's other names are untouched), without following anything.</item>
+/// <item>If it wasn't trusted, everything in it that breaks the owner rule (<see cref="FileTrust"/>) is deleted: a
+/// standard user can't make a file owned by SYSTEM or Administrators, so anything else was put there by someone else,
+/// and a planted <c>pairing.json</c> would point the agent at another hub. The agent's own files are kept, so loosening
+/// the folder's permissions before a restart can't make it forget its pairing and plan (#17). Only the <c>logs</c>
+/// folder is kept as a folder. Links are deleted as links and files as names (a hard link's other names are
+/// untouched), without following anything.</item>
 /// </list>
 /// </summary>
-internal sealed class DataFolder(string path) : IDataFolder
+internal sealed class DataFolder(string path, FileTrust? trust = null) : IDataFolder
 {
     /// <summary>Owner Administrators; a protected DACL giving SYSTEM and Administrators full control, inherited.</summary>
     public const string LockedSddl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
@@ -55,6 +82,8 @@ internal sealed class DataFolder(string path) : IDataFolder
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PCMonitor");
 
     public string Path { get; } = path;
+
+    private FileTrust Trust { get; } = trust ?? FileTrust.Default;
 
     public LockdownResult Secure()
     {
@@ -79,15 +108,86 @@ internal sealed class DataFolder(string path) : IDataFolder
                 return new LockdownResult(true, true, 0, null);
             }
 
-            var removed = Empty(Path, 0);
-            return Directory.EnumerateFileSystemEntries(Path).Any()
-                ? LockdownResult.Failed("something was added while it was being emptied")
+            var removed = Prune(Path, 0);
+            return Prune(Path, 0) > 0
+                ? LockdownResult.Failed("something was added while it was being cleaned")
                 : new LockdownResult(true, false, removed, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
         {
             return LockdownResult.Failed(Describe(e));
         }
+    }
+
+    public FolderCheck Verify()
+    {
+        try
+        {
+            using var privileges = PrivilegeScope.Enable("SeBackupPrivilege", "SeRestorePrivilege", "SeTakeOwnershipPrivilege");
+            using var root = Open(Path, NativeMethods.ReadControl | NativeMethods.WriteDac | NativeMethods.WriteOwner
+                | NativeMethods.FileReadAttributes, NativeMethods.FileShareRead | NativeMethods.FileShareWrite);
+            if (root is null || !IsRealFolder(Info(root)))
+            {
+                return new FolderCheck(FolderState.Replaced, root is null ? "it is gone" : "it isn't a real folder any more");
+            }
+
+            if (IsLocked(ReadSecurity(root)))
+            {
+                return new FolderCheck(FolderState.Locked);
+            }
+
+            WriteSecurity(root);
+            return IsLocked(ReadSecurity(root))
+                ? new FolderCheck(FolderState.Relocked)
+                : new FolderCheck(FolderState.Failed, "its permissions weren't what was set");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return new FolderCheck(FolderState.Failed, Describe(e));
+        }
+    }
+
+    /// <summary>
+    /// Deletes everything in an untrusted folder that breaks the owner rule, without following links, and returns how
+    /// many entries. Kept: files that pass the rule, and at the top the <c>logs</c> folder (itself owned by SYSTEM or
+    /// Administrators), whose contents get the same treatment.
+    /// </summary>
+    private int Prune(string folder, int depth)
+    {
+        var removed = 0;
+        foreach (var entry in Directory.EnumerateFileSystemEntries(folder).ToList())
+        {
+            using var handle = Open(entry, NativeMethods.Delete | NativeMethods.FileReadAttributes | NativeMethods.ReadControl
+                | NativeMethods.WriteDac | NativeMethods.WriteOwner | NativeMethods.Synchronize,
+                NativeMethods.FileShareRead | NativeMethods.FileShareWrite);
+            if (handle is null)
+            {
+                continue; // already gone
+            }
+
+            if (IsRealFolder(Info(handle)))
+            {
+                var owner = ReadSecurity(handle).Owner;
+                if (depth == 0 && System.IO.Path.GetFileName(entry) == "logs" && owner is not null && Trust.Owners.Contains(owner))
+                {
+                    WriteSecurity(handle); // it may still have the loosened folder's permissions
+                    removed += Prune(entry, depth + 1);
+                    continue;
+                }
+
+                removed += Empty(entry, depth + 1);
+            }
+            else if (Trust.Problem(handle) is null)
+            {
+                Trust.Relock(handle);
+                continue;
+            }
+
+            DeleteByHandle(handle);
+            removed++;
+        }
+
+        return removed;
     }
 
     /// <summary>

@@ -35,7 +35,7 @@ internal sealed class WtsSessionApi : ISessionApi
         }
     }
 
-    public int SendMessage(uint sessionId, string title, string message)
+    public int SendMessage(uint sessionId, string title, string message, int timeoutSeconds)
     {
         const uint style = NativeMethods.MbOk | NativeMethods.MbIconInformation
             | NativeMethods.MbSetForeground | NativeMethods.MbTopmost;
@@ -47,10 +47,30 @@ internal sealed class WtsSessionApi : ISessionApi
             message,
             (uint)(message.Length * sizeof(char)),
             style,
-            timeout: 0,
+            timeout: (uint)Math.Max(1, timeoutSeconds),
             out _,
             wait: false);
         return sent ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    public bool IsLocked(uint sessionId)
+    {
+        if (!NativeMethods.WTSQuerySessionInformationW(
+                CurrentServer, sessionId, NativeMethods.WtsSessionInfoEx, out var buffer, out var bytes))
+        {
+            return false; // unknown: treated as unlocked, as before this was asked
+        }
+
+        try
+        {
+            return bytes >= NativeMethods.WtsInfoExSessionFlagsOffset + sizeof(int)
+                && Marshal.ReadInt32(buffer) == 1 // Level 1
+                && Marshal.ReadInt32(buffer, NativeMethods.WtsInfoExSessionFlagsOffset) == NativeMethods.WtsSessionStateLock;
+        }
+        finally
+        {
+            NativeMethods.WTSFreeMemory(buffer);
+        }
     }
 
     private static string UserName(uint sessionId)
