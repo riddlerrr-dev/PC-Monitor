@@ -121,7 +121,11 @@ seconds, except that **the agent does the timing itself** (below):
     goes off on its own when the PC is idle, without standby. Every real sleep on the laptop had event 506 ("Screen
     Off Request") within a second of the screen going off; the shutdown dips had it too, which is why the 30 seconds
     are needed as well. A real sleep under 30 seconds loses only its power-on event: a countdown someone saw carries
-    on, and the box shows again to whoever is at the screen.
+    on, and the box shows again to whoever is at the screen. On the test laptop the screen going off when idle is
+    itself Modern Standby (event 506, reason "Idle Timeout", even with sleep set to never), so the screen coming back
+    after an idle spell of 30 seconds or more is a wake, with its "woke from sleep" event. That is kept: a child who
+    leaves the PC until it sleeps and comes back after the end must get the countdown. A screen off without standby
+    (a PC that stays awake) is not a wake.
   - The entry may reach the log a moment after the screen comes on, so the log is looked at again for up to 10
     seconds, and nothing is enforced meanwhile: otherwise the deadline from before the sleep could be acted on (a
     shutdown with no notice) before the wake starts afresh with the countdown. If the log can't be read, the agent
@@ -349,6 +353,25 @@ Windows 11 Pro 22H2 (`pc-monitor-test-pro`), 2026-12-16:
 - **Switched on after an Unblock while off** (the build that asks the hub first): blocked and shut down at 02:10:43,
   then unblocked. Started at 02:12:05 with the saved plan still blocked; reached the hub 4 seconds later, inside the
   10-second wait: "PC turned on", and no box at all on signing in.
+- **The BIOS clock set back a day, offline:** reported at start ("PC clock was 24 hours behind the last time PC Monitor
+  saved the time …"), then the countdown ("This PC's clock looks wrong …") after the 10-second wait for the hub, and
+  the shutdown. Started again still offline: the countdown at the sign-in screen; Wi-Fi on, the hub was reached 5
+  seconds later, "its time is trusted again", and the shutdown was called off with no box, as nobody had seen the
+  countdown. The events reached the hub marked "reported late", with the trusted time carried on from the last save
+  (the agent can't know how long the PC was off).
+- **The BIOS clock set back a day, online** (as a flat clock battery would look): reported at start, the hub reached 4
+  seconds later, its time trusted again, "PC turned on" and no countdown. Windows had no network yet at the start, so
+  the 3-minute wait for the hub's time didn't begin; the 10-second wait covered it.
+- **The counter** (`GetTickCount64`): across a sleep of 86 seconds it went up 487.8 seconds over 488 on the clock,
+  so it counts through Modern Standby; after a full shutdown it started again from zero.
+- **Start → Shut down doesn't shut this laptop down:** it dips into Modern Standby ("Sleep, Hibernate, or Shutdown")
+  and is woken 3 seconds later ("SetThreadExecutionState"), sometimes twice, then shuts down after 44 seconds or, as
+  often, not at all. The same with the agent stopped, and in the event log back to 15 December, before the screen
+  was watched. Restarts, `shutdown /s` and the agent's own shutdowns are unaffected.
+- **Telling sleep from a blink of the screen** (the build that reads the standby log): a sleep of 86 seconds, "Windows
+  was in standby: woke" at the first look, and one "woke from sleep" event; Start → Shut down, "12 seconds off: too
+  short to be a sleep", and no event; the screen off after a minute idle (sleep set to never) went into standby
+  ("Idle Timeout"), so moving the touchpad 69 seconds later was a wake.
 
-*Still to check:* the counter across sleep and a full shutdown; resuming from a real Fast Startup image (a PC with one
-Windows); a BIOS set-back; plain Safe Mode; and Windows Home.
+*Still to check:* resuming from a real Fast Startup image, and a BIOS set-back across one (a PC with one Windows: every
+start of the test laptop is a full one); plain Safe Mode; and Windows Home.

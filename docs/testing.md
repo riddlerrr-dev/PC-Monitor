@@ -35,6 +35,9 @@ builds folder and agent. [Two Windows](#two-windows-pro-and-home) explains how t
    powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
    powercfg /setactive SCHEME_CURRENT
    ```
+4. **Start → Shut down doesn't reliably switch the test laptop off.** It dips into Modern Standby and comes back,
+   with or without PC Monitor (see 0004). For a full shutdown, use `shutdown /s /t 0` (over SSH, or in a Command
+   Prompt) or hold the power button.
 
 ### Accounts
 
@@ -544,9 +547,11 @@ print(db.queue_command(pc, 'message', 'Test message from the test hub', 'admin',
      - a real sleep of a minute or more: "Windows was in standby: woke", and one "PC turned on or woke from sleep";
      - Start → Shut down (on the test laptop it dips into standby and comes back): "too short to be a sleep", and no
        power-on event;
-     - the screen going off on its own: set **Turn off my screen** to 1 minute and **Put my device to sleep** to
-       15 minutes or more (`powercfg /change monitor-timeout-dc 1`, and `-ac`), leave it alone for 2 minutes, then move
-       the mouse: "Windows didn't go into standby … not a wake", and no power-on event. Set both back afterwards.
+     - the screen going off on its own: set **Turn off my screen** to 1 minute (`powercfg /change
+       monitor-timeout-dc 1`, and `-ac`), leave it alone for 2 minutes, then move the mouse. On the test laptop this
+       is Modern Standby too (event 506, "Idle Timeout"), so it is a wake ("Windows was in standby: woke"). A PC that
+       stays awake with the screen off logs "Windows didn't go into standby … not a wake" instead. Set the timeout
+       back afterwards.
 
    Turn Wi-Fi on again: the test hub gets the "PC turned on…" and "Shutdown sent" events, marked "reported late",
    with the times they happened.
